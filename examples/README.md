@@ -30,6 +30,8 @@ the same server.
 | `treeview-taxonomy.html`, `treemap-taxonomy.html`, `sunburst-taxonomy.html` | A Unipept taxonomic tree |
 | `treeview-flare.html`, `treemap-flare.html`, `sunburst-flare.html` | The D3 "flare" package hierarchy |
 | `treeview-multi.html`, `treemap-multi.html`, `sunburst-multi.html` | Several visualizations on one page |
+| `icicle-taxonomy.html` | A Unipept taxonomic tree, with the ranks as columns, following the width of the page |
+| `icicle-flare.html` | The D3 "flare" package hierarchy, from top to bottom |
 | `barplot-taxonomy.html` | A stacked barplot |
 | `heatmap-random.html` | Randomly generated values |
 | `heatmap-clusters.html` | A CSV of pre-clustered values |

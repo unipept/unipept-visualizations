@@ -11,6 +11,8 @@ import Treeview from "../treeview/Treeview";
 import Heatmap from "../heatmap/Heatmap";
 import HeatmapSettings from "../heatmap/HeatmapSettings";
 import TreeviewSettings from "../treeview/TreeviewSettings";
+import Icicle from "../icicle/Icicle";
+import IcicleSettings from "../icicle/IcicleSettings";
 import taxonomyObject from "../../test/resources/taxonomy.json";
 
 /**
@@ -56,6 +58,9 @@ describe("the element a visualization renders into", () => {
         treeviewSettings.width = 600;
         treeviewSettings.height = 600;
 
+        const icicleSettings = new IcicleSettings();
+        icicleSettings.animationDuration = 0;
+
         const heatmapSettings = new HeatmapSettings();
         heatmapSettings.animationsEnabled = false;
         heatmapSettings.width = 400;
@@ -66,6 +71,7 @@ describe("the element a visualization renders into", () => {
             new Sunburst(host(), taxonomyObject, sunburstSettings).element,
             new Treemap(host(), taxonomyObject, treemapSettings).element,
             new Treeview(host(), taxonomyObject, treeviewSettings).element,
+            new Icicle(host(), taxonomyObject, icicleSettings).element,
             // The heatmap takes its data as a matrix with labels rather than a tree. It needs the canvas package,
             // like the other heatmap specs.
             new Heatmap(host(), [[0.1, 0.9], [0.5, 0.2]], ["r1", "r2"], ["c1", "c2"], heatmapSettings).element

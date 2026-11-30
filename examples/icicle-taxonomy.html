@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Icicle of a taxonomic tree &middot; Unipept Visualizations</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 16 16%27%3E%3Ccircle cx=%278%27 cy=%278%27 r=%277%27 fill=%27%23a0248c%27/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&family=Roboto+Mono:wght@400&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="examples.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/d3/7.9.0/d3.min.js"></script>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="wrap">
+    <a class="crumb-home" href="index.html">Examples</a>
+    <span class="crumb-sep">/</span>
+    <span class="crumb">Icicle &middot; Taxonomy</span>
+  </div>
+</header>
+
+<main class="wrap example">
+  <h1>Icicle of a taxonomic tree</h1>
+  <p class="lede">The taxonomy as columns of cells, one column per rank. The children of a cell divide its height in
+    proportion to their hits, so a cell shows its share among its siblings; hits that are in no child take no room and
+    are given in the tooltip.
+    <code>getLevel</code> places a node in the column of its rank; nodes with another rank get no cell. Children
+    that skip a rank, such as species without a genus, form one unit: it is drawn in the colour of the parent and
+    reaches into the skipped column, and it is sorted among its siblings by the hits of all its members. At most six
+    children per parent keep a cell of their own and the rest share one <code>other</code> cell, which opens on a
+    click; <code>minNodeSize</code> keeps every named cell tall enough for its name. The icicle follows the width of
+    the page (<code>autoResize</code>) and shows as many ranks as fit at <code>minLevelSize</code>: on a narrow
+    screen, zoom into a cell marked with a chevron to see the ranks below it. Click the first column or press Escape
+    to go back up.</p>
+
+  <figure class="stage"><div id="d3Icicle" class="fills-stage"></div></figure>
+
+<script type="module" data-source>
+    import { Icicle } from "../dist/unipept-visualizations.js";
+
+    const ranks = ["superkingdom", "kingdom", "phylum", "class", "order", "family", "genus", "species"];
+
+    d3.json("data/taxonomy.json").then(data => {
+        new Icicle(
+            document.getElementById("d3Icicle"),
+            data,
+            {
+                height: 560,
+                autoResize: "width",
+                levelNames: ranks.map(rank => rank.toUpperCase()),
+                getLevel: d => ranks.indexOf(d.data.extra.rank),
+                cellGap: 2,
+                groupMaxChildren: 6,
+                minNodeSize: 22,
+                minLevelSize: 110,
+                enableLabelWidths: true
+            }
+        );
+    });
+</script>
+
+  <section class="source">
+    <p class="section-label">Source</p>
+    <pre><code data-source-target></code></pre>
+  </section>
+</main>
+
+<script type="module" src="examples.js"></script>
+</body>
+</html>
