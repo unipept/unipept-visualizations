@@ -54,7 +54,7 @@ const data = {
 };
 ```
 
-`Icicle` draws each level of the tree as a column and each node as a cell as tall as its count; `getLevel` and `levelNames` turn the columns into, for example, taxonomic ranks. Small children are merged into one "other" cell per parent, which opens when clicked. With `autoResize: "width"` it follows the width of its element, and `minLevelSize` shows only the levels that fit; `destroy()` stops following the element:
+`Icicle` draws each level of the tree as a column; the children of a cell divide it in proportion to their counts, so a cell shows its share among its siblings, and a count that is in no child is only given in the tooltip; `getLevel` and `levelNames` turn the columns into, for example, taxonomic ranks. Small children are merged into one "other" cell per parent, which opens when clicked. With `autoResize: "width"` it follows the width of its element, and `minLevelSize` shows only the levels that fit; `destroy()` stops following the element:
 
 ```js
 import { Icicle } from "unipept-visualizations";

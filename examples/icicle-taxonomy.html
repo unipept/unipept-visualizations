@@ -24,7 +24,9 @@
 
 <main class="wrap example">
   <h1>Icicle of a taxonomic tree</h1>
-  <p class="lede">The taxonomy as columns of cells, one column per rank, each cell as tall as its share of the hits.
+  <p class="lede">The taxonomy as columns of cells, one column per rank. The children of a cell divide its height in
+    proportion to their hits, so a cell shows its share among its siblings; hits that are in no child take no room and
+    are given in the tooltip.
     <code>getLevel</code> places a node in the column of its rank; nodes with another rank get no cell, and a band in
     the colour of the parent fills the ranks a lineage skips. At most six children per parent keep a cell of their
     own and the rest share one <code>other</code> cell, which opens on a click; <code>minNodeSize</code> keeps every
