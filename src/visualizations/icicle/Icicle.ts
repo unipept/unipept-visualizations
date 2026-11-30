@@ -192,16 +192,16 @@ export default class Icicle {
             .${elementClass} .cell text, .${elementClass} .cell path {
                 pointer-events: none;
             }
-            .${elementClass} .cell > rect {
-                transition: fill-opacity .15s;
+            .${elementClass} .cell > .shape {
+                transition: opacity .15s;
             }
-            .${elementClass} svg.hovering .cell:not(.on-path) > rect {
-                fill-opacity: .45;
+            .${elementClass} svg.hovering .cell:not(.on-path) > .shape {
+                opacity: .45;
             }
             .${elementClass} .cell:focus {
                 outline: none;
             }
-            .${elementClass} .cell:focus-visible > rect {
+            .${elementClass} .cell:focus-visible > .shape > rect.main {
                 stroke: #1a73e8;
                 stroke-width: 2px;
             }
@@ -635,19 +635,26 @@ export default class Icicle {
     }
 
     /**
-     * The drawn rectangle of a cell. A bridge reaches back over the gap to its parent, so that the parent reads as one
-     * shape that reaches into the skipped column. A bridge whose parent has no cell (below a root without a level) has
-     * nothing to join and is not drawn.
+     * The drawn rectangle of a cell, from the rectangles a function gives for the cells of the view. A bridge starts
+     * inside the cell it joins, by the corner radius of that cell plus the largest corner radius the bridge can get
+     * plus one pixel (but never more than the size of that cell): enough to cover both rounded corners at the junction,
+     * so that the two read as one shape without a seam.
      */
-    private drawn(cell: IcicleCell, rect: Rect): Rect {
-        const inner = this.inset(rect);
-        if (cell.kind !== "bridge") {
+    private shapeRect(cell: IcicleCell, raw: (c: IcicleCell) => Rect): Rect {
+        const inner = this.inset(raw(cell));
+        if (cell.kind !== "bridge" || !cell.parent) {
             return inner;
         }
-        const back = this.settings.cellGap / 2;
-        return this.horizontal()
-            ? { ...inner, x: rect.x - back, width: inner.width + (inner.x - rect.x) + back }
-            : { ...inner, y: rect.y - back, height: inner.height + (inner.y - rect.y) + back };
+        const parent = this.shapeRect(cell.parent, raw);
+        const radius = Math.min(this.settings.cornerRadius, (this.horizontal() ? inner.height : inner.width) / 4);
+        if (this.horizontal()) {
+            const overlap = Math.min(this.radiusOf(parent) + radius + 1, parent.width);
+            const x = parent.x + parent.width - overlap;
+            return { ...inner, x, width: inner.x + inner.width - x };
+        }
+        const overlap = Math.min(this.radiusOf(parent) + radius + 1, parent.height);
+        const y = parent.y + parent.height - overlap;
+        return { ...inner, y, height: inner.y + inner.height - y };
     }
 
     private radiusOf(rect: Rect): number {
@@ -675,14 +682,19 @@ export default class Icicle {
     }
 
     /**
-     * The cell whose node and info stand for a cell: a bridge stands for its parent.
+     * The cell whose node, color and group stand for a cell: a bridge stands for the cell it belongs to (for a unit
+     * inside a unit, the cell of the outer unit). Null for a bridge below a root without a cell.
      */
-    private owner(cell: IcicleCell): IcicleCell {
-        return cell.kind === "bridge" ? cell.parent! : cell;
+    private owner(cell: IcicleCell): IcicleCell | null {
+        let current: IcicleCell | null = cell;
+        while (current && current.kind === "bridge") {
+            current = current.parent;
+        }
+        return current;
     }
 
     private colorOf(cell: IcicleCell): string {
-        const target = this.owner(cell);
+        const target = this.owner(cell)!;
         const info = this.infoFor(target.node, target);
         const palette = this.settings.colorPalette;
 
@@ -734,8 +746,8 @@ export default class Icicle {
             .attr("y", (d: IcicleCell) => get(d).y)
             .attr("width", (d: IcicleCell) => get(d).width)
             .attr("height", (d: IcicleCell) => get(d).height)
-            .attr("rx", (d: IcicleCell) => d.kind === "bridge" ? 0 : this.radiusOf(get(d)))
-            .attr("ry", (d: IcicleCell) => d.kind === "bridge" ? 0 : this.radiusOf(get(d)));
+            .attr("rx", (d: IcicleCell) => this.radiusOf(get(d)))
+            .attr("ry", (d: IcicleCell) => this.radiusOf(get(d)));
     }
 
     /**
@@ -754,14 +766,30 @@ export default class Icicle {
     ): d3.Selection<SVGGElement, IcicleCell, SVGGElement, unknown> {
         const s = this.settings;
         const ease = Transition.easeInEaseOutCubic;
-        const focusable = (d: IcicleCell) => s.enableRerootOnClick && d.kind !== "bridge";
-        const event = (d: IcicleCell) => {
-            const target = this.owner(d);
-            return { node: target.node, info: this.infoFor(target.node, target) };
+        const focusable = () => s.enableRerootOnClick;
+        const event = (d: IcicleCell) => ({ node: d.node, info: this.infoFor(d.node, d) });
+
+        // Where a cell is drawn: at the start of the animation (where it was in the previous view), at its end, and,
+        // for a cell that leaves, where it would be in the new view.
+        const start = (c: IcicleCell) => mapping ? Icicle.mapRect(rects.get(c.key)!, mapping) : rects.get(c.key)!;
+        const end = (c: IcicleCell) => rects.get(c.key)!;
+        const gone = (c: IcicleCell) => {
+            const old = oldRects.get(c.key);
+            return !old ? { x: 0, y: 0, width: 0, height: 0 } : mapping ? Icicle.invertRect(old, mapping) : old;
         };
 
+        // A bridge is drawn in the group of the cell it belongs to, so that the two are one shape for hovering,
+        // dimming and clicking.
+        const bridges: Map<string, IcicleCell[]> = new Map();
+        for (const cell of view.cells.filter(c => c.kind === "bridge")) {
+            const owner = this.owner(cell);
+            if (owner) {
+                bridges.set(owner.key, (bridges.get(owner.key) ?? []).concat(cell));
+            }
+        }
+
         const cells = this.cellGroup.selectAll<SVGGElement, IcicleCell>("g.cell")
-            .data(view.cells.filter(c => c.kind !== "bridge" || c.parent), (d: IcicleCell) => d.key);
+            .data(view.cells.filter(c => c.kind !== "bridge"), (d: IcicleCell) => d.key);
 
         const entering = cells.enter()
             .append("g")
@@ -801,41 +829,53 @@ export default class Icicle {
                 }
             });
 
-        entering.append("rect");
+        entering.append("g").attr("class", "shape").append("rect").attr("class", "main");
         entering.append("text").attr("class", "label").style("opacity", 0);
         entering.append("text").attr("class", "secondary-label").style("opacity", 0);
 
         // Cells that enter start where they were in the previous view, or fade in when there is no such place.
-        this.setRects(entering.select("rect"), (d: IcicleCell) =>
-            this.drawn(d, mapping ? Icicle.mapRect(rects.get(d.key)!, mapping) : rects.get(d.key)!));
+        this.setRects(entering.select("rect.main"), (d: IcicleCell) => this.shapeRect(d, start));
 
         const merged = entering.merge(cells);
         merged.attr("class", (d: IcicleCell) => `cell ${d.kind}`)
-            .attr("tabindex", (d: IcicleCell) => focusable(d) ? 0 : null)
-            .attr("role", (d: IcicleCell) => focusable(d) ? "button" : null)
-            .attr("aria-label", (d: IcicleCell) => focusable(d) ? this.ariaLabel(d) : null);
-        merged.select("rect").style("fill", (d: IcicleCell) => this.colorOf(d));
+            .attr("tabindex", focusable() ? 0 : null)
+            .attr("role", focusable() ? "button" : null)
+            .attr("aria-label", (d: IcicleCell) => focusable() ? this.ariaLabel(d) : null);
+        merged.select("rect.main").style("fill", (d: IcicleCell) => this.colorOf(d));
 
         const moving = merged.transition("zoom").duration(duration).ease(ease).style("opacity", 1);
-        this.setRects(moving.select("rect"), (d: IcicleCell) => this.drawn(d, rects.get(d.key)!));
+        this.setRects(moving.select("rect.main"), (d: IcicleCell) => this.shapeRect(d, end));
+
+        merged.each((d: IcicleCell, i: number, groups: ArrayLike<SVGGElement>) => {
+            const shape = d3.select(groups[i]).select<SVGGElement>("g.shape");
+            const own = shape.selectAll<SVGRectElement, IcicleCell>("rect.bridge")
+                .data(bridges.get(d.key) ?? [], (b: IcicleCell) => b.key);
+            const added = own.enter().append("rect").attr("class", "bridge");
+            this.setRects(added, (b: IcicleCell) => this.shapeRect(b, start));
+            const all = added.merge(own).style("fill", this.colorOf(d));
+            this.setRects(all.transition("zoom").duration(duration).ease(ease),
+                (b: IcicleCell) => this.shapeRect(b, end));
+            this.setRects(own.exit<IcicleCell>().transition("zoom").duration(duration).ease(ease).remove(),
+                (b: IcicleCell) => this.shapeRect(b, gone));
+        });
 
         // Cells that leave move to where they would be in the new view, or fade out when there is no such place.
         const leaving = cells.exit<IcicleCell>().attr("class", "cell-exit").style("pointer-events", "none");
         leaving.selectAll("text, path").style("opacity", 0);
-        const gone = leaving.transition("zoom").duration(duration).ease(ease)
+        const away = leaving.transition("zoom").duration(duration).ease(ease)
             .style("opacity", mapping ? 1 : 0)
             .remove();
-        this.setRects(gone.select("rect"), (d: IcicleCell) => {
-            const old = oldRects.get(d.key);
-            if (!old) {
-                return { x: 0, y: 0, width: 0, height: 0 };
-            }
-            return this.drawn(d, mapping ? Icicle.invertRect(old, mapping) : old);
-        });
+        this.setRects(away.select("rect.main"), (d: IcicleCell) => this.shapeRect(d, gone));
+        this.setRects(leaving.selectAll<SVGRectElement, IcicleCell>("rect.bridge")
+            .transition("zoom").duration(duration).ease(ease), (b: IcicleCell) => this.shapeRect(b, gone));
 
+        // The hover path reaches a bridge through the cell it belongs to.
         this.cellElements = new Map();
         merged.order().each((d: IcicleCell, i: number, groups: ArrayLike<SVGGElement>) => {
             this.cellElements.set(d.key, groups[i]);
+            for (const bridge of bridges.get(d.key) ?? []) {
+                this.cellElements.set(bridge.key, groups[i]);
+            }
         });
         return merged;
     }
@@ -1066,8 +1106,7 @@ export default class Icicle {
 
     // Interaction.
 
-    private click(cell: IcicleCell) {
-        const target = this.owner(cell);
+    private click(target: IcicleCell) {
         this.settings.clickCallback(target.node, this.infoFor(target.node, target));
 
         if (!this.settings.enableRerootOnClick) {

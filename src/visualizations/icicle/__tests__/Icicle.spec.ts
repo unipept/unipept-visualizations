@@ -112,7 +112,7 @@ describe("Icicle", () => {
 
             // The root has no rank in the list, so it gets no cell.
             expect(cellsOf(element).some(g => data(g).kind === "node" && data(g).node.name === "root")).toBe(false);
-            expect(cellsOf(element).some(g => data(g).kind === "bridge")).toBe(true);
+            expect(element.querySelector("g.cell rect.bridge")).not.toBeNull();
             expect(Array.from(element.querySelectorAll("g.header text")).map(h => h.textContent)).toContain("PHYLUM");
         });
 
@@ -146,7 +146,7 @@ describe("Icicle", () => {
         });
 
         for (const orientation of ["horizontal", "vertical"] as const) {
-            it(`should draw children that skip a level as one bridge joined to the parent, ${orientation}`, async() => {
+            it(`should draw a unit as one rounded bridge inside the group of its parent, ${orientation}`, async() => {
                 const jsDom = createTestDom();
                 const element = jsDom.window.document.getElementById("visualization")!;
                 const settings = rankSettings();
@@ -155,46 +155,69 @@ describe("Icicle", () => {
                 settings.cornerRadius = 4;
                 await createIcicle(jsDom, settings);
 
-                const bridges = cellsOf(element).filter(g => data(g).kind === "bridge");
+                const attr = (r: Element, name: string) => Number(r.getAttribute(name));
+                const bridges = Array.from(element.querySelectorAll("g.cell > g.shape > rect.bridge"));
                 expect(bridges.length).toBeGreaterThan(0);
-                const parents = bridges.map(g => data(g).parent);
-                expect(new Set(parents).size).toEqual(parents.length);
+                expect(cellsOf(element).some(g => data(g).kind === "bridge")).toBe(false);
 
-                const box = (g: Element) => {
-                    const r = g.querySelector("rect")!;
-                    return ["x", "y", "width", "height", "rx"].map(a => Number(r.getAttribute(a)));
-                };
+                let checked = 0;
                 for (const bridge of bridges) {
-                    const parent = cellsOf(element).find(g => data(g) === data(bridge).parent)!;
-                    const [bx, by, , , rx] = box(bridge);
-                    const [px, py, pw, ph] = box(parent);
-                    // No gap between the parent and its bridge, and no rounded corners.
-                    if (orientation === "horizontal") {
-                        expect(bx).toBeCloseTo(px + pw, 6);
-                    } else {
-                        expect(by).toBeCloseTo(py + ph, 6);
+                    const group = bridge.closest("g.cell")!;
+                    // The group is that of the nearest cell that is not a bridge itself.
+                    let owner = data(bridge);
+                    while (owner.kind === "bridge") {
+                        owner = owner.parent;
                     }
-                    expect(rx).toEqual(0);
-                    expect(bridge.getAttribute("tabindex")).toBeNull();
-                    expect(bridge.querySelector("text.label")!.textContent).toEqual("");
+                    expect(owner).toBe(data(group));
+                    if (data(bridge).parent !== data(group)) {
+                        continue;
+                    }
+                    // A bridge of the cell itself: it starts inside the cell, by the corner radius of the cell plus
+                    // the largest radius the bridge can get plus one pixel.
+                    const main = group.querySelector("rect.main")!;
+                    const horizontal = orientation === "horizontal";
+                    const along = horizontal ? ["x", "width"] : ["y", "height"];
+                    const across = horizontal ? "height" : "width";
+                    const parentEnd = attr(main, along[0]) + attr(main, along[1]);
+                    const overlap = parentEnd - attr(bridge, along[0]);
+                    const expected = Math.min(
+                        attr(main, "rx") + Math.min(4, attr(bridge, across) / 4) + 1,
+                        attr(main, along[1])
+                    );
+                    expect(overlap).toBeCloseTo(expected, 6);
+                    const side = Math.min(attr(bridge, "width"), attr(bridge, "height"));
+                    expect(attr(bridge, "rx")).toBeCloseTo(side < 4 ? 0 : Math.min(4, side / 4), 6);
+                    checked++;
                 }
+                expect(checked).toBeGreaterThan(0);
             });
         }
 
-        it("should treat the bridge as its parent for hover and click", async() => {
+        it("should treat the bridge and its parent as one shape for hover, tooltip and click", async() => {
             const jsDom = createTestDom();
             const element = jsDom.window.document.getElementById("visualization")!;
             const events: string[] = [];
             const settings = rankSettings();
+            settings.tooltipContainer = element;
             settings.mouseIn = (d: DataNode) => events.push(`in ${d.name}`);
             settings.clickCallback = (d: DataNode) => events.push(`click ${d.name}`);
             await createIcicle(jsDom, settings);
 
-            const bridge = cellsOf(element).find(g => data(g).kind === "bridge")!;
-            const parent = data(bridge).parent.node.name;
-            dispatch(jsDom, bridge, "mouseover");
+            const bridge = element.querySelector("g.cell rect.bridge")!;
+            const group = bridge.closest("g.cell")!;
+            const parent = data(group).node.name;
+            bridge.dispatchEvent(new jsDom.window.MouseEvent("mouseover", {
+                view: jsDom.window as unknown as Window,
+                bubbles: true,
+                clientX: 100,
+                clientY: 50
+            }));
+            expect(group.classList.contains("on-path")).toBe(true);
+            expect(element.querySelector(".tip")!.textContent).toContain(parent);
+
             dispatch(jsDom, bridge, "click");
             expect(events).toEqual([`in ${parent}`, `click ${parent}`]);
+            expect(bridge.getAttribute("tabindex")).toBeNull();
         });
 
         it("should keep thin cells visible and square with a wide gap and a large radius", async() => {
@@ -205,7 +228,7 @@ describe("Icicle", () => {
             settings.cornerRadius = 12;
             await createIcicle(jsDom, settings);
 
-            const rects = Array.from(element.querySelectorAll("g.cell > rect"));
+            const rects = Array.from(element.querySelectorAll("g.cell rect"));
             const sides = rects.map(r => Math.min(Number(r.getAttribute("width")), Number(r.getAttribute("height"))));
             expect(sides.some(side => side < 3)).toBe(true);
             sides.forEach((side, i) => {
@@ -290,7 +313,7 @@ describe("Icicle", () => {
             settings.hideEmptyLevels = false;
             await createIcicle(jsDom, settings);
 
-            const values = Array.from(element.querySelectorAll("g.cell > rect"))
+            const values = Array.from(element.querySelectorAll("g.cell rect"))
                 .flatMap(r => ["x", "y", "width", "height"].map(a => Number(r.getAttribute(a))));
             expect(values.every(Number.isFinite)).toBe(true);
         });
