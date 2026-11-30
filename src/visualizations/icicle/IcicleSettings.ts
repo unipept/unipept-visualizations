@@ -12,17 +12,21 @@ export type IcicleOrientation = "horizontal" | "vertical";
 export type IcicleAutoResize = "off" | "width" | "size";
 
 /**
- * What the icicle passes to every function setting besides the node.
+ * What the icicle passes besides the node to the functions about a cell: `getColor`, `getLabel`,
+ * `getSecondaryLabel`, the tooltip functions, `clickCallback`, `rerootCallback` and the mouse functions. `getLevel`,
+ * `sortNodes` and `visibleLevelsCallback` do not get it.
  */
 export interface IcicleCellInfo {
     /**
      * "other" for a group of merged children. Its node is made by the icicle: the name is `otherLabel`, the count is
-     * the total of the group, the children are the nodes in the group and the id is -1.
+     * the total of the group and the id is -1. Its children are the nodes in the group, where a unit (see `getLevel`)
+     * is one child; `grouped` lists the nodes of the data.
      */
     kind: "node" | "other";
 
     /**
-     * The nodes in a group; empty for a node.
+     * The nodes of the data in a group, or in the expanded group of the root cell (see `expandedGroup`); empty for
+     * any other node.
      */
     grouped: DataNode[];
 
@@ -37,12 +41,13 @@ export interface IcicleCellInfo {
     branch: number;
 
     /**
-     * The depth in the data (for a group, the depth of its nodes).
+     * The depth in the data (for a group, the depth of its first node).
      */
     depth: number;
 
     /**
-     * True for a node in the last level shown that has descendants in later levels.
+     * True for a node in the last level shown that has descendants in later levels, and for a node whose unit is cut
+     * off.
      */
     hiddenLevels: boolean;
 
@@ -89,18 +94,20 @@ export default class IcicleSettings extends Settings {
 
     /**
      * Least size (in pixels) of a level along the level axis. When not every level fits, only the first levels from
-     * the root are shown, at least two; zooming in shows the deeper ones, and a chevron marks the cells that have
-     * levels below. 0 shows every level.
+     * the root are shown, at least two, and always up to the members of the units of the root cell (see `getLevel`),
+     * even when their levels do not fit; zooming in shows the deeper ones. A chevron marks the cells that have levels
+     * below, and the cells whose unit is cut off. 0 shows every level.
      */
     minLevelSize: number = 0;
 
     /**
-     * Returns the level (column or row) of a node; by default its depth. The value is rounded; a node with a negative
-     * level or NaN gets no cell and its children take its place. A node whose children all skip levels covers the
-     * skipped levels. Children that start later than their siblings form one unit, drawn as one band in the color of
-     * the parent and joined to it; the unit is sorted and grouped as one child, with the total of its members, and its
-     * members are sorted and grouped inside it. Unlike the other functions, it gets the d3 hierarchy node (with `depth`
-     * and `parent`), so that the same function works for the `getLevel` of the Treemap.
+     * Returns the level (column or row) of a node; by default its depth. The value is rounded. A node with a negative
+     * level or NaN gets no cell and its children take its place; a level that is not above the level of the nearest
+     * ancestor with a level becomes that level + 1. A node whose children all skip levels covers the skipped levels.
+     * Children that start later than their siblings form one unit, drawn in the color of the parent and joined to it
+     * (except below a root without a level, which has no cell to join); the unit is sorted and grouped as one child,
+     * with the total of its members, and its members are sorted and grouped inside it. It gets the d3 hierarchy node
+     * (with `depth` and `parent`), so that the same function works for the `getLevel` of the Treemap.
      */
     getLevel: (x: HierarchyNode<DataNode>) => number = (x: HierarchyNode<DataNode>) => x.depth;
 
@@ -207,12 +214,14 @@ export default class IcicleSettings extends Settings {
     animationDuration: number = 500;
 
     /**
-     * Should a click (or Enter) on a cell make it the root? A click on the root, Escape and Backspace zoom out.
+     * Should a click (or Enter or Space) on a cell make it the root? A click on the root, a right click, Escape and
+     * Backspace zoom out.
      */
     enableRerootOnClick: boolean = true;
 
     /**
-     * Callback that's called with the new root whenever the root changes. For an expanded group, that is the group.
+     * Callback that's called with the root at construction and on every zoom (also by `reroot`, unless it is told
+     * not to), but not by `reset`. For an expanded group, the root is the group.
      */
     rerootCallback: (node: DataNode, info: IcicleCellInfo) => void = () => {};
 
@@ -289,7 +298,7 @@ export default class IcicleSettings extends Settings {
     getTooltipText: (x: DataNode, info: IcicleCellInfo) => string = (x: DataNode, info: IcicleCellInfo) => {
         const group = info.expandedGroup;
         if (group) {
-            return `${group.name}: ${group.children.length} nodes, ${group.count} hits`;
+            return `${group.name}: ${info.grouped.length} nodes, ${group.count} hits`;
         }
         if (info.kind === "other") {
             return `${info.grouped.length} nodes, ${x.count} hits${info.notToScale ? ", not to scale" : ""}`;
@@ -306,7 +315,7 @@ export default class IcicleSettings extends Settings {
 
     /**
      * Returns the second line of text of a cell, shown when the cell has room for it. "" shows no second line. By
-     * default the count; for the root cell of an expanded group, the count of the group of the count of the node.
+     * default the count; for the root cell of an expanded group, "<count of the group> of <count of the node>".
      */
     getSecondaryLabel: (x: DataNode, info: IcicleCellInfo) => string = (x: DataNode, info: IcicleCellInfo) => {
         const count = x.count.toLocaleString("en-US");

@@ -17,6 +17,18 @@ type Rect = { x: number, y: number, width: number, height: number };
  */
 type ViewMapping = { sx: number, tx: number, sy: number, ty: number };
 
+/**
+ * Where a cell is drawn: at the start of a zoom (where it was in the previous view), at its end, and, for a cell that
+ * leaves, where it would be in the new view.
+ */
+type CellRects = { start: (c: IcicleCell) => Rect, end: (c: IcicleCell) => Rect, gone: (c: IcicleCell) => Rect };
+
+/**
+ * A zoom into or out of an expanded group: the key and level of the cell of the group in the view it was expanded
+ * from, and the direction.
+ */
+type Expansion = { key: string, level: number, into: boolean };
+
 type MeasureContext = { font: string, measureText(text: string): { width: number } };
 
 /**
@@ -28,6 +40,36 @@ const ROOT_COLOR = "#d9d9de";
 const OTHER_COLOR = "#ececf0";
 const ZIGZAG = "M0,0 l2.5,-3 l3,6 l3,-6 l3,6 l2.5,-3";
 const CHEVRON = "M-2,-4 L2,0 L-2,4";
+
+// The marks: the zigzag of a group that is not to scale (the scale mark) and the chevron of a cell with hidden levels
+// (the level mark). Sizes in pixels.
+const SCALE_MARK_WIDTH = 14;
+const SCALE_MARK_ROOM = 20;
+const LEVEL_MARK_ROOM = 8;
+const MARK_MIN_HEIGHT = 10;
+const SCALE_MARK_MIN_LENGTH = 30;
+const LEVEL_MARK_MIN_LENGTH = 12;
+const MARK_OPACITY = 0.75;
+
+// With `enableLabelWidths`, a column is at least and at most this many font sizes wide, before its minimum.
+const LABEL_WIDTH_MIN = 4;
+const LABEL_WIDTH_MAX = 20;
+
+// The height of the headers, in header font sizes.
+const HEADER_HEIGHT = 2.2;
+
+// A branch color is mixed with white by this much at depth 1, this much more per level, and at most the maximum.
+const LIGHTEN_START = 0.35;
+const LIGHTEN_STEP = 0.1;
+const LIGHTEN_MAX = 0.85;
+
+// Text widths that are kept, and the width of a character (in font sizes) when text cannot be measured.
+const TEXT_CACHE_SIZE = 5000;
+const FALLBACK_CHAR_WIDTH = 0.6;
+
+// Below these, a difference between two lengths (in pixels) or two scales is rounding.
+const LENGTH_EPSILON = 1e-9;
+const SCALE_EPSILON = 1e-9;
 
 /**
  * Draws a hierarchy as levels of cells. The children of a cell divide it in proportion to their counts; a count that is
@@ -46,7 +88,7 @@ export default class Icicle {
     private cellElements: Map<string, SVGGElement> = new Map();
     private hoverPath: SVGGElement[] = [];
 
-    private tooltip!: Tooltip;
+    private tooltip: Tooltip | null = null;
 
     private svg: d3.Selection<SVGSVGElement, unknown, null, undefined>;
     private headerGroup: d3.Selection<SVGGElement, unknown, null, undefined>;
@@ -384,10 +426,10 @@ export default class Icicle {
                 this.measureContext.font = font;
                 width = this.measureContext.measureText(text).width;
             } else {
-                width = text.length * fontSize * 0.6;
+                width = text.length * fontSize * FALLBACK_CHAR_WIDTH;
             }
             // Labels change with every view, so the cache only keeps the recent ones.
-            if (this.textWidths.size > 5000) {
+            if (this.textWidths.size > TEXT_CACHE_SIZE) {
                 this.textWidths.clear();
             }
             this.textWidths.set(key, width);
@@ -427,7 +469,7 @@ export default class Icicle {
     }
 
     private get headerSize(): number {
-        return this.settings.levelNames.length > 0 ? Math.round(this.headerFontSize * 2.2) : 0;
+        return this.settings.levelNames.length > 0 ? Math.round(this.headerFontSize * HEADER_HEIGHT) : 0;
     }
 
     /**
@@ -436,15 +478,34 @@ export default class Icicle {
     private frame() {
         const p = this.settings.padding;
         const { width, height } = this.settings;
+        const [levelStart, levelEnd, countStart, countEnd, headerStart] = this.horizontal()
+            ? [p.left, width - p.right, p.top + this.headerSize, height - p.bottom, p.top]
+            : [p.top, height - p.bottom, p.left + this.headerSize, width - p.right, p.left];
+        return {
+            levelStart,
+            levelLength: Math.max(0, levelEnd - levelStart),
+            countStart,
+            countLength: Math.max(0, countEnd - countStart),
+            headerStart
+        };
+    }
+
+    /**
+     * The rectangle with the given start and size along the level axis and along the count axis.
+     */
+    private orient(levelStart: number, levelSize: number, countStart: number, countSize: number): Rect {
         return this.horizontal()
-            ? {
-                levelStart: p.left, levelEnd: width - p.right,
-                countStart: p.top + this.headerSize, countEnd: height - p.bottom, headerStart: p.top
-            }
-            : {
-                levelStart: p.top, levelEnd: height - p.bottom,
-                countStart: p.left + this.headerSize, countEnd: width - p.right, headerStart: p.left
-            };
+            ? { x: levelStart, width: levelSize, y: countStart, height: countSize }
+            : { x: countStart, width: countSize, y: levelStart, height: levelSize };
+    }
+
+    /**
+     * The start and size of a rectangle along the level axis and along the count axis (the inverse of `orient`).
+     */
+    private axes(rect: Rect) {
+        return this.horizontal()
+            ? { levelStart: rect.x, levelSize: rect.width, countStart: rect.y, countSize: rect.height }
+            : { levelStart: rect.y, levelSize: rect.height, countStart: rect.x, countSize: rect.width };
     }
 
     /**
@@ -458,11 +519,11 @@ export default class Icicle {
 
         // Only labels that are drawn count, each as wide as it is drawn. A cell that covers more than one shown level
         // has the room of all of them for its label, so it does not size any single column.
-        const widest: Map<number, number> = new Map(view.levels.map(level => [level, 4 * s.fontSize]));
+        const widest: Map<number, number> = new Map(view.levels.map(level => [level, LABEL_WIDTH_MIN * s.fontSize]));
         for (const cell of view.cells) {
             const height = this.insetLength((cell.to - cell.from) * countLength);
             const spans = view.levels.filter(l => l >= cell.startLevel && l <= cell.endLevel).length;
-            if (cell.kind === "bridge" || spans > 1 || !this.showsLabel(height)) {
+            if (cell.kind === "unit" || spans > 1 || !this.showsLabel(height)) {
                 continue;
             }
             const info = this.infoFor(cell.node, cell);
@@ -470,8 +531,10 @@ export default class Icicle {
             if (this.showsSecondaryLabel(height)) {
                 width = Math.max(width, this.textWidth(s.getSecondaryLabel(cell.node, info), this.secondaryFontSize));
             }
-            width += 2 * s.labelPadding + this.markRoom(cell, height) + s.cellGap;
-            widest.set(cell.startLevel, Math.min(20 * s.fontSize, Math.max(widest.get(cell.startLevel)!, width)));
+            const marks = height >= MARK_MIN_HEIGHT ? this.marksRoom(this.compressed(cell), cell.hiddenLevels) : 0;
+            width += 2 * s.labelPadding + marks + s.cellGap;
+            const max = LABEL_WIDTH_MAX * s.fontSize;
+            widest.set(cell.startLevel, Math.min(max, Math.max(widest.get(cell.startLevel)!, width)));
         }
         return view.levels.map(level => widest.get(level)!);
     }
@@ -494,19 +557,19 @@ export default class Icicle {
      * Divides the level axis by the weights, giving every column at least its minimum while the minimums fit.
      */
     private columnSizes(levels: number[], weights: number[], length: number): number[] {
-        const totalWeight = weights.reduce((a, b) => a + b, 0) || 1;
+        const totalWeight = d3.sum(weights) || 1;
         const minimums = this.columnMinimums(levels);
-        if (minimums.reduce((a, b) => a + b, 0) > length + 1e-9) {
+        if (d3.sum(minimums) > length + LENGTH_EPSILON) {
             return weights.map(w => length * w / totalWeight);
         }
 
         // Columns below their minimum are set to it, and the others share the rest, until none is below.
         const fixed = new Set<number>();
         for (;;) {
-            const fixedLength = Array.from(fixed).reduce((total, i) => total + minimums[i], 0);
-            const freeWeight = weights.reduce((total, w, i) => fixed.has(i) ? total : total + w, 0) || 1;
+            const fixedLength = d3.sum(Array.from(fixed), i => minimums[i]);
+            const freeWeight = d3.sum(weights, (w, i) => fixed.has(i) ? 0 : w) || 1;
             const sizes = weights.map((w, i) => fixed.has(i) ? minimums[i] : (length - fixedLength) * w / freeWeight);
-            const below = sizes.map((size, i) => !fixed.has(i) && size < minimums[i] - 1e-9 ? i : -1)
+            const below = sizes.map((size, i) => !fixed.has(i) && size < minimums[i] - LENGTH_EPSILON ? i : -1)
                 .filter(i => i >= 0);
             if (below.length === 0) {
                 return sizes;
@@ -522,25 +585,31 @@ export default class Icicle {
         if (this.settings.minLevelSize <= 0 || levels.length <= 2) {
             return levels.length;
         }
-        for (let shown = levels.length; shown > 2; shown--) {
-            if (this.columnMinimums(levels.slice(0, shown)).reduce((a, b) => a + b, 0) <= levelLength + 1e-9) {
-                return shown;
+        let total = 0;
+        let shown = 0;
+        for (const minimum of this.columnMinimums(levels)) {
+            total += minimum;
+            if (total > levelLength + LENGTH_EPSILON) {
+                break;
             }
+            shown++;
         }
-        return 2;
+        return Math.max(2, shown);
     }
 
     /**
-     * Lays out the view of a root: one placement, limited to the levels that fit.
+     * Lays out the view of a root: one placement, limited to the levels that fit (see `IcicleLayout.view` for the
+     * levels it always reaches).
      */
     private computeView(root: DataNode): { view: IcicleView, all: number[] } {
         const s = this.settings;
         const frame = this.frame();
-        const countLength = Math.max(1, frame.countEnd - frame.countStart);
+        // The sizes in the settings become fractions of the count axis, which is never taken as shorter than a pixel.
+        const countLength = Math.max(1, frame.countLength);
 
         const placement = this.layout.place(root, s.minCellSize / countLength, s.minNodeSize / countLength);
         const full = this.layout.view(placement);
-        const fitting = this.fittingLevels(full.levels, Math.max(0, frame.levelEnd - frame.levelStart));
+        const fitting = this.fittingLevels(full.levels, frame.levelLength);
         const view = fitting < full.levels.length ? this.layout.view(placement, full.levels[fitting - 1]) : full;
 
         return { view, all: full.levels };
@@ -551,9 +620,7 @@ export default class Icicle {
      */
     private computeRects(view: IcicleView): { rects: Map<string, Rect>, columns: Map<number, [number, number]> } {
         const frame = this.frame();
-        const countLength = Math.max(0, frame.countEnd - frame.countStart);
-        const levelLength = Math.max(0, frame.levelEnd - frame.levelStart);
-        const sizes = this.columnSizes(view.levels, this.levelWeights(view, countLength), levelLength);
+        const sizes = this.columnSizes(view.levels, this.levelWeights(view, frame.countLength), frame.levelLength);
 
         const columns: Map<number, [number, number]> = new Map();
         let position = frame.levelStart;
@@ -572,11 +639,9 @@ export default class Icicle {
                     levelTo = Math.max(levelTo, end);
                 }
             }
-            const countFrom = frame.countStart + cell.from * countLength;
-            const countTo = frame.countStart + cell.to * countLength;
-            rects.set(cell.key, this.horizontal()
-                ? { x: levelFrom, y: countFrom, width: levelTo - levelFrom, height: countTo - countFrom }
-                : { x: countFrom, y: levelFrom, width: countTo - countFrom, height: levelTo - levelFrom });
+            const countFrom = frame.countStart + cell.from * frame.countLength;
+            const countTo = frame.countStart + cell.to * frame.countLength;
+            rects.set(cell.key, this.orient(levelFrom, levelTo - levelFrom, countFrom, countTo - countFrom));
         }
         return { rects, columns };
     }
@@ -585,14 +650,17 @@ export default class Icicle {
      * The mapping from the rectangles of the new view onto the old view, based on a cell both views draw: the new
      * root when zooming in, the old root when zooming out. Null when the views share no such cell.
      */
-    private viewMapping(newView: IcicleView, newRects: Map<string, Rect>): ViewMapping | null {
+    private viewMapping(
+        newView: IcicleView,
+        newRects: Map<string, Rect>,
+        expansion: Expansion | null
+    ): ViewMapping | null {
         if (!this.view) {
             return null;
         }
         // Into or out of an expanded group: along the count axis, the cell of the group maps onto the root cell that
         // stands for its parent, so that the members grow out of the group or shrink into it. Along the level axis,
         // the part from the start of the parent to the column of the members maps onto itself.
-        const expansion = this.expansion(newView);
         if (expansion) {
             const [expanded, expandedRects, collapsedRects] = expansion.into
                 ? [newView, newRects, this.rects]
@@ -603,15 +671,14 @@ export default class Icicle {
             const inCollapsed = this.levelSpan(collapsedRects.get(expanded.rootKey),
                 collapsedRects.get(expansion.key), collapsedRects.get(expansion.key));
             const mapping = expansion.into
-                ? this.mappingBetween(inCollapsed, inExpanded, inCollapsed, inExpanded)
-                : this.mappingBetween(inExpanded, inCollapsed, inExpanded, inCollapsed);
+                ? Icicle.mappingBetween(inCollapsed, inExpanded)
+                : Icicle.mappingBetween(inExpanded, inCollapsed);
             if (mapping) {
                 return mapping;
             }
         }
         for (const key of [newView.rootKey, this.view.rootKey]) {
-            const mapping = this.mappingBetween(this.rects.get(key), newRects.get(key), this.rects.get(key),
-                newRects.get(key));
+            const mapping = Icicle.mappingBetween(this.rects.get(key), newRects.get(key));
             if (mapping) {
                 return mapping;
             }
@@ -621,18 +688,18 @@ export default class Icicle {
 
     /**
      * When a new view expands a group of the current view, or the current view is an expanded group of the new view:
-     * the key of the cell of that group and the direction. Null otherwise, and for a group that is its own root cell.
+     * the key and level of the cell of that group and the direction. Null otherwise.
      */
-    private expansion(newView: IcicleView): { key: string, level: number, into: boolean } | null {
+    private expansion(newView: IcicleView): Expansion | null {
         if (!this.view) {
             return null;
         }
         const into = this.layout.groupOf(newView.root);
-        if (into && newView.rootKey !== into.key && this.rects.has(into.key)) {
+        if (into && newView.rootKey && this.rects.has(into.key)) {
             return { key: into.key, level: into.level, into: true };
         }
         const out = this.layout.groupOf(this.view.root);
-        if (out && this.view.rootKey !== out.key && newView.cells.some(c => c.key === out.key)) {
+        if (out && this.view.rootKey && newView.cells.some(c => c.key === out.key)) {
             return { key: out.key, level: out.level, into: false };
         }
         return null;
@@ -646,33 +713,21 @@ export default class Icicle {
         if (!from || !to || !count) {
             return undefined;
         }
-        return this.horizontal()
-            ? { x: from.x, width: to.x - from.x, y: count.y, height: count.height }
-            : { x: count.x, width: count.width, y: from.y, height: to.y - from.y };
+        const { levelStart } = this.axes(from);
+        const { countStart, countSize } = this.axes(count);
+        return this.orient(levelStart, this.axes(to).levelStart - levelStart, countStart, countSize);
     }
 
     /**
-     * The mapping that takes two rectangles of the new view onto two of the old view: one along the level axis and one
-     * along the count axis. Null when one is missing or empty.
+     * The mapping that takes a rectangle of the new view onto one of the old view. Null when one is missing or empty.
      */
-    private mappingBetween(
-        levelBefore: Rect | undefined,
-        levelAfter: Rect | undefined,
-        countBefore: Rect | undefined,
-        countAfter: Rect | undefined
-    ): ViewMapping | null {
-        if (!levelBefore || !levelAfter || !countBefore || !countAfter) {
+    private static mappingBetween(before: Rect | undefined, after: Rect | undefined): ViewMapping | null {
+        if (!before || !after || [before.width, after.width, before.height, after.height].some(size => size <= 0)) {
             return null;
         }
-        const [xBefore, xAfter, yBefore, yAfter] = this.horizontal()
-            ? [levelBefore, levelAfter, countBefore, countAfter]
-            : [countBefore, countAfter, levelBefore, levelAfter];
-        if ([xBefore.width, xAfter.width, yBefore.height, yAfter.height].some(size => size <= 0)) {
-            return null;
-        }
-        const sx = xBefore.width / xAfter.width;
-        const sy = yBefore.height / yAfter.height;
-        return { sx, tx: xBefore.x - sx * xAfter.x, sy, ty: yBefore.y - sy * yAfter.y };
+        const sx = before.width / after.width;
+        const sy = before.height / after.height;
+        return { sx, tx: before.x - sx * after.x, sy, ty: before.y - sy * after.y };
     }
 
     private static mapRect(rect: Rect, m: ViewMapping): Rect {
@@ -694,41 +749,50 @@ export default class Icicle {
     }
 
     /**
-     * The drawn rectangle of a cell: half the gap taken off each side, but at most a quarter of its size, so that a gap
-     * never hides a thin cell.
+     * What a cell loses on each side along an axis of this length: half the gap, but at most a quarter of the length,
+     * so that a gap never hides a thin cell.
+     */
+    private halfGap(length: number): number {
+        return Math.min(this.settings.cellGap / 2, Math.max(0, length) / 4);
+    }
+
+    /**
+     * The length of a cell along one axis once the gap is taken off (see `inset`).
+     */
+    private insetLength(length: number): number {
+        return Math.max(0, length - 2 * this.halfGap(length));
+    }
+
+    /**
+     * The drawn rectangle of a cell: the gap taken off each side (see `halfGap`).
      */
     private inset(rect: Rect): Rect {
-        const halfX = Math.min(this.settings.cellGap / 2, Math.max(0, rect.width) / 4);
-        const halfY = Math.min(this.settings.cellGap / 2, Math.max(0, rect.height) / 4);
         return {
-            x: rect.x + halfX,
-            y: rect.y + halfY,
-            width: Math.max(0, rect.width - 2 * halfX),
-            height: Math.max(0, rect.height - 2 * halfY)
+            x: rect.x + this.halfGap(rect.width),
+            y: rect.y + this.halfGap(rect.height),
+            width: this.insetLength(rect.width),
+            height: this.insetLength(rect.height)
         };
     }
 
     /**
-     * The drawn rectangle of a cell, from the rectangles a function gives for the cells of the view. A bridge starts
-     * inside the cell it joins, by the corner radius of that cell plus the largest corner radius the bridge can get
-     * plus one pixel (but never more than the size of that cell): enough to cover both rounded corners at the junction,
-     * so that the two read as one shape without a seam.
+     * The drawn rectangle of a cell, from the rectangles a function gives for the cells of the view. The bridge of a
+     * unit starts inside the cell it joins, by the corner radius of that cell plus the largest corner radius the bridge
+     * can get plus one pixel (but never more than the size of that cell): enough to cover both rounded corners at the
+     * junction, so that the two read as one shape without a seam.
      */
     private shapeRect(cell: IcicleCell, raw: (c: IcicleCell) => Rect): Rect {
         const inner = this.inset(raw(cell));
-        if (cell.kind !== "bridge" || !cell.parent) {
+        if (cell.kind !== "unit" || !cell.parent) {
             return inner;
         }
-        const parent = this.shapeRect(cell.parent, raw);
-        const radius = Math.min(this.settings.cornerRadius, (this.horizontal() ? inner.height : inner.width) / 4);
-        if (this.horizontal()) {
-            const overlap = Math.min(this.radiusOf(parent) + radius + 1, parent.width);
-            const x = parent.x + parent.width - overlap;
-            return { ...inner, x, width: inner.x + inner.width - x };
-        }
-        const overlap = Math.min(this.radiusOf(parent) + radius + 1, parent.height);
-        const y = parent.y + parent.height - overlap;
-        return { ...inner, y, height: inner.y + inner.height - y };
+        const parentRect = this.shapeRect(cell.parent, raw);
+        const parent = this.axes(parentRect);
+        const own = this.axes(inner);
+        const radius = Math.min(this.settings.cornerRadius, own.countSize / 4);
+        const overlap = Math.min(this.radiusOf(parentRect) + radius + 1, parent.levelSize);
+        const start = parent.levelStart + parent.levelSize - overlap;
+        return this.orient(start, own.levelStart + own.levelSize - start, own.countStart, own.countSize);
     }
 
     private radiusOf(rect: Rect): number {
@@ -743,26 +807,36 @@ export default class Icicle {
      */
     private infoFor(node: DataNode, cell?: IcicleCell): IcicleCellInfo {
         const group = this.layout.groupOf(node);
-        const record = this.records.get(group ? group.members[0] : node);
+        const expandedGroup = cell?.expandedGroup ?? null;
+        const members = group ? node : expandedGroup;
+        const grouped = members ? this.layout.dataMembersOf(members) : [];
+        const record = this.records.get(group ? grouped[0] : node);
         return {
             kind: group ? "other" : "node",
-            grouped: group ? group.members : [],
+            grouped,
             parent: group ? this.layout.dataParentOf(node) ?? null : record?.parent ?? null,
             branch: record?.branch ?? -1,
             depth: record?.depth ?? 0,
             hiddenLevels: cell?.hiddenLevels ?? false,
-            notToScale: !!group && !!cell && cell.scale < 1 - 1e-9,
-            expandedGroup: cell?.part ?? null
+            notToScale: !!cell && this.compressed(cell),
+            expandedGroup
         };
     }
 
     /**
-     * The cell whose node, color and group stand for a cell: a bridge stands for the cell it belongs to (for a unit
-     * inside a unit, the cell of the outer unit). Null for a bridge below a root without a cell.
+     * Is the cell a group drawn smaller than its share, to make room for `minNodeSize`?
+     */
+    private compressed(cell: IcicleCell): boolean {
+        return cell.kind === "other" && cell.scale < 1 - SCALE_EPSILON;
+    }
+
+    /**
+     * The cell whose node, color and group stand for a cell: a unit stands for the cell it belongs to (for a unit
+     * inside a unit, the cell of the outer unit). Null for a unit below a root without a cell.
      */
     private owner(cell: IcicleCell): IcicleCell | null {
         let current: IcicleCell | null = cell;
-        while (current && current.kind === "bridge") {
+        while (current && current.kind === "unit") {
             current = current.parent;
         }
         return current;
@@ -779,7 +853,7 @@ export default class Icicle {
         } else if (info.branch < 0 || palette.length === 0) {
             color = ROOT_COLOR;
         } else {
-            const lighten = Math.min(0.35 + 0.1 * (info.depth - 1), 0.85);
+            const lighten = Math.min(LIGHTEN_START + LIGHTEN_STEP * (info.depth - 1), LIGHTEN_MAX);
             color = d3.rgb(d3.interpolateLab(palette[info.branch % palette.length], "#fff")(lighten)).formatHex();
         }
         return this.settings.getColor(target.node, color, info);
@@ -794,8 +868,8 @@ export default class Icicle {
 
         const { view, all } = this.computeView(root);
         const { rects, columns } = this.computeRects(view);
-        const mapping = animate ? this.viewMapping(view, rects) : null;
-        const fading = mapping ? this.expansion(view)?.key ?? null : null;
+        const expansion = animate ? this.expansion(view) : null;
+        const mapping = animate ? this.viewMapping(view, rects, expansion) : null;
         const oldRects = this.rects;
         this.view = view;
         this.rects = rects;
@@ -803,13 +877,21 @@ export default class Icicle {
         const duration = animate ? s.animationDuration : 0;
         this.renderHeaders(view, columns, duration);
         this.setClip();
-        const cells = this.renderCells(view, rects, oldRects, mapping, duration, fading);
+        const fading = mapping ? expansion?.key ?? null : null;
+        const cells = this.renderCells(view, { rects, old: oldRects, mapping }, duration, fading);
         this.renderLabels(cells, rects, duration);
 
         if (triggerCallback) {
-            s.rerootCallback(root, this.infoFor(root, view.cells.find(c => c.node === root)));
+            s.rerootCallback(root, this.infoFor(root));
         }
         s.visibleLevelsCallback(view.levels.slice(), all.slice());
+    }
+
+    /**
+     * The zoom transition of a selection.
+     */
+    private zoomTransition<E extends d3.BaseType, D>(selection: d3.Selection<E, D, any, any>, duration: number) {
+        return selection.transition("zoom").duration(duration).ease(Transition.easeInEaseOutCubic);
     }
 
     /**
@@ -833,32 +915,24 @@ export default class Icicle {
         target.transition("fade").delay(duration).duration(duration === 0 ? 0 : 150).style("opacity", opacity);
     }
 
+    /**
+     * Draws the cells of a view. A unit is drawn as a bridge in the group of the cell it belongs to, so that the two
+     * are one shape for hovering, dimming and clicking. A cell that enters starts where it was in the previous view
+     * (`places.mapping`), and a cell that leaves moves to where it would be in the new view; without such a place,
+     * they fade.
+     */
     private renderCells(
         view: IcicleView,
-        rects: Map<string, Rect>,
-        oldRects: Map<string, Rect>,
-        mapping: ViewMapping | null,
+        places: { rects: Map<string, Rect>, old: Map<string, Rect>, mapping: ViewMapping | null },
         duration: number,
         fading: string | null
     ): d3.Selection<SVGGElement, IcicleCell, SVGGElement, unknown> {
         const s = this.settings;
-        const ease = Transition.easeInEaseOutCubic;
-        const focusable = () => s.enableRerootOnClick;
-        const event = (d: IcicleCell) => ({ node: d.node, info: this.infoFor(d.node, d) });
+        const mapping = places.mapping;
+        const rectsAt = Icicle.cellRects(places.rects, places.old, mapping);
 
-        // Where a cell is drawn: at the start of the animation (where it was in the previous view), at its end, and,
-        // for a cell that leaves, where it would be in the new view.
-        const start = (c: IcicleCell) => mapping ? Icicle.mapRect(rects.get(c.key)!, mapping) : rects.get(c.key)!;
-        const end = (c: IcicleCell) => rects.get(c.key)!;
-        const gone = (c: IcicleCell) => {
-            const old = oldRects.get(c.key);
-            return !old ? { x: 0, y: 0, width: 0, height: 0 } : mapping ? Icicle.invertRect(old, mapping) : old;
-        };
-
-        // A bridge is drawn in the group of the cell it belongs to, so that the two are one shape for hovering,
-        // dimming and clicking.
         const bridges: Map<string, IcicleCell[]> = new Map();
-        for (const cell of view.cells.filter(c => c.kind === "bridge")) {
+        for (const cell of view.cells.filter(c => c.kind === "unit")) {
             const owner = this.owner(cell);
             if (owner) {
                 bridges.set(owner.key, (bridges.get(owner.key) ?? []).concat(cell));
@@ -866,105 +940,117 @@ export default class Icicle {
         }
 
         const cells = this.cellGroup.selectAll<SVGGElement, IcicleCell>("g.cell")
-            .data(view.cells.filter(c => c.kind !== "bridge"), (d: IcicleCell) => d.key);
+            .data(view.cells.filter(c => c.kind !== "unit"), (d: IcicleCell) => d.key);
 
+        // The cell of a group that is expanded or collapsed fades, as its members take its place.
         const entering = cells.enter()
             .append("g")
             .attr("class", "cell")
-            // The cell of a group that is expanded or collapsed fades, as its members take its place.
-            .style("opacity", (d: IcicleCell) => (mapping || duration === 0) && d.key !== fading ? 1 : 0)
-            .on("click", (_e: MouseEvent, d: IcicleCell) => this.click(d))
+            .style("opacity", (d: IcicleCell) => (mapping || duration === 0) && d.key !== fading ? 1 : 0);
+        this.attachHandlers(entering);
+        entering.append("g").attr("class", "shape").append("rect").attr("class", "main");
+        entering.append("text").attr("class", "label").style("opacity", 0);
+        entering.append("text").attr("class", "secondary-label").style("opacity", 0);
+        this.setRects(entering.select("rect.main"), (d: IcicleCell) => this.shapeRect(d, rectsAt.start));
+
+        const merged = entering.merge(cells);
+        merged.attr("class", (d: IcicleCell) => `cell ${d.kind}`)
+            .attr("tabindex", s.enableRerootOnClick ? 0 : null)
+            .attr("role", s.enableRerootOnClick ? "button" : null)
+            .attr("aria-label", (d: IcicleCell) => s.enableRerootOnClick ? this.ariaLabel(d) : null);
+        merged.select("rect.main").style("fill", (d: IcicleCell) => this.colorOf(d));
+        const moving = this.zoomTransition(merged, duration).style("opacity", 1);
+        this.setRects(moving.select("rect.main"), (d: IcicleCell) => this.shapeRect(d, rectsAt.end));
+        this.renderBridges(merged, bridges, rectsAt, duration);
+
+        const leaving = cells.exit<IcicleCell>().attr("class", "cell-exit").style("pointer-events", "none");
+        leaving.selectAll("text, path").style("opacity", 0);
+        const away = this.zoomTransition(leaving, duration)
+            .style("opacity", (d: IcicleCell) => mapping && d.key !== fading ? 1 : 0)
+            .remove();
+        this.setRects(away.select("rect.main"), (d: IcicleCell) => this.shapeRect(d, rectsAt.gone));
+        this.setRects(this.zoomTransition(leaving.selectAll<SVGRectElement, IcicleCell>("rect.bridge"), duration),
+            (b: IcicleCell) => this.shapeRect(b, rectsAt.gone));
+
+        this.cellElements = new Map();
+        merged.order().each((d: IcicleCell, i: number, groups: ArrayLike<SVGGElement>) => {
+            this.cellElements.set(d.key, groups[i]);
+        });
+        return merged;
+    }
+
+    private static cellRects(rects: Map<string, Rect>, old: Map<string, Rect>, mapping: ViewMapping | null): CellRects {
+        return {
+            start: (c: IcicleCell) => mapping ? Icicle.mapRect(rects.get(c.key)!, mapping) : rects.get(c.key)!,
+            end: (c: IcicleCell) => rects.get(c.key)!,
+            gone: (c: IcicleCell) => {
+                const before = old.get(c.key);
+                if (!before) {
+                    return { x: 0, y: 0, width: 0, height: 0 };
+                }
+                return mapping ? Icicle.invertRect(before, mapping) : before;
+            }
+        };
+    }
+
+    /**
+     * Draws the bridges of the units of each cell in the shape of that cell, in its color.
+     */
+    private renderBridges(
+        cells: d3.Selection<SVGGElement, IcicleCell, SVGGElement, unknown>,
+        bridges: Map<string, IcicleCell[]>,
+        rectsAt: CellRects,
+        duration: number
+    ) {
+        cells.each((d: IcicleCell, i: number, groups: ArrayLike<SVGGElement>) => {
+            const own = d3.select(groups[i]).select<SVGGElement>("g.shape")
+                .selectAll<SVGRectElement, IcicleCell>("rect.bridge")
+                .data(bridges.get(d.key) ?? [], (b: IcicleCell) => b.key);
+            const added = own.enter().append("rect").attr("class", "bridge");
+            this.setRects(added, (b: IcicleCell) => this.shapeRect(b, rectsAt.start));
+            const all = added.merge(own).style("fill", this.colorOf(d));
+            this.setRects(this.zoomTransition(all, duration), (b: IcicleCell) => this.shapeRect(b, rectsAt.end));
+            this.setRects(this.zoomTransition(own.exit<IcicleCell>(), duration).remove(),
+                (b: IcicleCell) => this.shapeRect(b, rectsAt.gone));
+        });
+    }
+
+    private attachHandlers(cells: d3.Selection<SVGGElement, IcicleCell, SVGGElement, unknown>) {
+        const s = this.settings;
+        const event = (d: IcicleCell) => ({ node: d.node, info: this.infoFor(d.node, d) });
+        cells.on("click", (_e: MouseEvent, d: IcicleCell) => this.click(d))
             .on("keydown", (e: KeyboardEvent, d: IcicleCell) => this.keydown(e, d))
             .on("contextmenu", (e: MouseEvent) => {
                 // The context menu is only replaced when the right click zooms out.
-                const parent = s.enableRerootOnClick ? this.zoomOutTarget() : null;
-                if (parent) {
+                if (s.enableRerootOnClick && this.zoomOut()) {
                     e.preventDefault();
-                    this.render(parent);
                 }
             })
             .on("mouseover", (e: MouseEvent, d: IcicleCell) => {
                 const { node, info } = event(d);
                 this.setHoverPath(d);
                 s.mouseIn(node, { x: e.clientX, y: e.clientY }, info);
-                if (s.enableTooltips && this.tooltip) {
-                    this.tooltip.show(e, s.getTooltip(node, info));
-                }
+                this.tooltip?.show(e, s.getTooltip(node, info));
             })
             .on("mousemove", (e: MouseEvent, d: IcicleCell) => {
                 const { node, info } = event(d);
                 s.mouseMove(node, { x: e.clientX, y: e.clientY }, info);
-                if (s.enableTooltips && this.tooltip) {
-                    this.tooltip.move(e);
-                }
+                this.tooltip?.move(e);
             })
             .on("mouseout", (_e: MouseEvent, d: IcicleCell) => {
                 const { node, info } = event(d);
                 this.clearHoverPath();
                 s.mouseOut(node, info);
-                if (s.enableTooltips && this.tooltip) {
-                    this.tooltip.hide();
-                }
+                this.tooltip?.hide();
             });
-
-        entering.append("g").attr("class", "shape").append("rect").attr("class", "main");
-        entering.append("text").attr("class", "label").style("opacity", 0);
-        entering.append("text").attr("class", "secondary-label").style("opacity", 0);
-
-        // Cells that enter start where they were in the previous view, or fade in when there is no such place.
-        this.setRects(entering.select("rect.main"), (d: IcicleCell) => this.shapeRect(d, start));
-
-        const merged = entering.merge(cells);
-        merged.attr("class", (d: IcicleCell) => `cell ${d.kind}`)
-            .attr("tabindex", focusable() ? 0 : null)
-            .attr("role", focusable() ? "button" : null)
-            .attr("aria-label", (d: IcicleCell) => focusable() ? this.ariaLabel(d) : null);
-        merged.select("rect.main").style("fill", (d: IcicleCell) => this.colorOf(d));
-
-        const moving = merged.transition("zoom").duration(duration).ease(ease).style("opacity", 1);
-        this.setRects(moving.select("rect.main"), (d: IcicleCell) => this.shapeRect(d, end));
-
-        merged.each((d: IcicleCell, i: number, groups: ArrayLike<SVGGElement>) => {
-            const shape = d3.select(groups[i]).select<SVGGElement>("g.shape");
-            const own = shape.selectAll<SVGRectElement, IcicleCell>("rect.bridge")
-                .data(bridges.get(d.key) ?? [], (b: IcicleCell) => b.key);
-            const added = own.enter().append("rect").attr("class", "bridge");
-            this.setRects(added, (b: IcicleCell) => this.shapeRect(b, start));
-            const all = added.merge(own).style("fill", this.colorOf(d));
-            this.setRects(all.transition("zoom").duration(duration).ease(ease),
-                (b: IcicleCell) => this.shapeRect(b, end));
-            this.setRects(own.exit<IcicleCell>().transition("zoom").duration(duration).ease(ease).remove(),
-                (b: IcicleCell) => this.shapeRect(b, gone));
-        });
-
-        // Cells that leave move to where they would be in the new view, or fade out when there is no such place.
-        const leaving = cells.exit<IcicleCell>().attr("class", "cell-exit").style("pointer-events", "none");
-        leaving.selectAll("text, path").style("opacity", 0);
-        const away = leaving.transition("zoom").duration(duration).ease(ease)
-            .style("opacity", (d: IcicleCell) => mapping && d.key !== fading ? 1 : 0)
-            .remove();
-        this.setRects(away.select("rect.main"), (d: IcicleCell) => this.shapeRect(d, gone));
-        this.setRects(leaving.selectAll<SVGRectElement, IcicleCell>("rect.bridge")
-            .transition("zoom").duration(duration).ease(ease), (b: IcicleCell) => this.shapeRect(b, gone));
-
-        // The hover path reaches a bridge through the cell it belongs to.
-        this.cellElements = new Map();
-        merged.order().each((d: IcicleCell, i: number, groups: ArrayLike<SVGGElement>) => {
-            this.cellElements.set(d.key, groups[i]);
-            for (const bridge of bridges.get(d.key) ?? []) {
-                this.cellElements.set(bridge.key, groups[i]);
-            }
-        });
-        return merged;
     }
 
     private ariaLabel(d: IcicleCell): string {
         const s = this.settings;
         const info = this.infoFor(d.node, d);
-        const group = info.expandedGroup;
-        const part = group ? `, ${group.name}: ${group.children.length} nodes` : "";
+        const group = info.expandedGroup ? `, ${info.expandedGroup.name}: ${info.grouped.length} nodes` : "";
         const more = d.hiddenLevels ? ", more levels below" : "";
-        return `${s.getLabel(d.node, info)}, ${s.getSecondaryLabel(d.node, info)}${part}${more}`;
+        return `${s.getLabel(d.node, info)}, ${s.getSecondaryLabel(d.node, info)}${group}${more}`;
     }
 
     /**
@@ -979,20 +1065,10 @@ export default class Icicle {
     }
 
     /**
-     * The length of a cell along one axis once the gap is taken off (see `inset`).
+     * The room the marks take from the label line in the horizontal orientation.
      */
-    private insetLength(length: number): number {
-        return Math.max(0, length - 2 * Math.min(this.settings.cellGap / 2, Math.max(0, length) / 4));
-    }
-
-    /**
-     * The room the zigzag and the chevron take from the label line in the horizontal orientation.
-     */
-    private markRoom(cell: IcicleCell, height: number): number {
-        if (!this.horizontal() || height < 10) {
-            return 0;
-        }
-        return (cell.kind === "other" && cell.scale < 1 - 1e-9 ? 20 : 0) + (cell.hiddenLevels ? 8 : 0);
+    private marksRoom(scaleMark: boolean, levelMark: boolean): number {
+        return this.horizontal() ? (scaleMark ? SCALE_MARK_ROOM : 0) + (levelMark ? LEVEL_MARK_ROOM : 0) : 0;
     }
 
     /**
@@ -1001,7 +1077,7 @@ export default class Icicle {
     private labelsFor(cell: IcicleCell, rect: Rect, info: IcicleCellInfo, marks: number) {
         const s = this.settings;
         const lines = { name: "", secondary: "", x: rect.x + s.labelPadding, nameY: 0, secondaryY: 0 };
-        if (cell.kind === "bridge" || !this.showsLabel(rect.height)) {
+        if (!this.showsLabel(rect.height)) {
             return lines;
         }
 
@@ -1022,17 +1098,18 @@ export default class Icicle {
      */
     private scaleMarkPosition(cell: IcicleCell, rect: Rect): string | null {
         const s = this.settings;
-        if (cell.kind !== "other" || cell.scale >= 1 - 1e-9) {
+        if (!this.compressed(cell)) {
             return null;
         }
         if (this.horizontal()) {
             const y = rect.y + Math.min(s.labelPadding + s.fontSize * 0.45, rect.height / 2);
-            return rect.height >= 10 && rect.width >= 30
-                ? `translate(${rect.x + rect.width - s.labelPadding - 14},${y})`
+            return rect.height >= MARK_MIN_HEIGHT && rect.width >= SCALE_MARK_MIN_LENGTH
+                ? `translate(${rect.x + rect.width - s.labelPadding - SCALE_MARK_WIDTH},${y})`
                 : null;
         }
-        return rect.width >= 17 && rect.height >= 3 * s.fontSize
-            ? `translate(${rect.x + (rect.width - 14) / 2},${rect.y + rect.height - Math.max(5, s.labelPadding)})`
+        const bottom = rect.y + rect.height - Math.max(5, s.labelPadding);
+        return rect.width >= SCALE_MARK_WIDTH + 3 && rect.height >= 3 * s.fontSize
+            ? `translate(${rect.x + (rect.width - SCALE_MARK_WIDTH) / 2},${bottom})`
             : null;
     }
 
@@ -1040,9 +1117,9 @@ export default class Icicle {
      * Where the chevron of a node with hidden levels goes, or null when there is no room for it: at the far edge,
      * pointing towards the hidden levels.
      */
-    private levelMarkerPosition(cell: IcicleCell, rect: Rect): string | null {
+    private levelMarkPosition(cell: IcicleCell, rect: Rect): string | null {
         const s = this.settings;
-        if (!cell.hiddenLevels || rect.width < 12 || rect.height < 10) {
+        if (!cell.hiddenLevels || rect.width < LEVEL_MARK_MIN_LENGTH || rect.height < MARK_MIN_HEIGHT) {
             return null;
         }
         if (this.horizontal()) {
@@ -1060,16 +1137,14 @@ export default class Icicle {
         duration: number
     ) {
         const s = this.settings;
-        const ease = Transition.easeInEaseOutCubic;
 
         cells.each((d: IcicleCell, i: number, groups: ArrayLike<SVGGElement>) => {
             const g = d3.select(groups[i]);
             const rect = this.inset(rects.get(d.key)!);
             const color = ColorUtils.getReadableColorFor(this.colorOf(d));
             const scaleMark = this.scaleMarkPosition(d, rect);
-            const levelMarker = this.levelMarkerPosition(d, rect);
-            const marks = this.horizontal() ? (scaleMark ? 20 : 0) + (levelMarker ? 8 : 0) : 0;
-            const lines = this.labelsFor(d, rect, this.infoFor(d.node, d), marks);
+            const levelMark = this.levelMarkPosition(d, rect);
+            const lines = this.labelsFor(d, rect, this.infoFor(d.node, d), this.marksRoom(!!scaleMark, !!levelMark));
 
             const update = (selector: string, text: string, y: number, fontSize: number) => {
                 const label = g.select<SVGTextElement>(selector)
@@ -1080,7 +1155,7 @@ export default class Icicle {
                     // A label that changes is only shown once its cell has reached its new size.
                     label.interrupt("fade").style("opacity", 0).text(text);
                 }
-                label.transition("zoom").duration(duration).ease(ease).attr("x", lines.x).attr("y", y);
+                this.zoomTransition(label, duration).attr("x", lines.x).attr("y", y);
                 // The inline opacity, which the transitions set, says whether the label is shown already.
                 if (changed || label.node()!.style.opacity !== "1") {
                     this.fadeIn(label, duration, text ? 1 : 0);
@@ -1090,7 +1165,7 @@ export default class Icicle {
             update("text.secondary-label", lines.secondary, lines.secondaryY, this.secondaryFontSize);
 
             this.updateMark(g, "scale-mark", ZIGZAG, scaleMark, color, duration);
-            this.updateMark(g, "level-marker", CHEVRON, levelMarker, color, duration);
+            this.updateMark(g, "level-mark", CHEVRON, levelMark, color, duration);
         });
     }
 
@@ -1122,17 +1197,13 @@ export default class Icicle {
                 .style("opacity", 0);
         }
         mark.style("stroke", color);
-        mark.transition("zoom").duration(duration).ease(Transition.easeInEaseOutCubic).attr("transform", position);
-        this.fadeIn(mark, duration, 0.75);
+        this.zoomTransition(mark, duration).attr("transform", position);
+        this.fadeIn(mark, duration, MARK_OPACITY);
     }
 
     private setClip() {
         const f = this.frame();
-        const levelLength = Math.max(0, f.levelEnd - f.levelStart);
-        const countLength = Math.max(0, f.countEnd - f.countStart);
-        const rect: Rect = this.horizontal()
-            ? { x: f.levelStart, y: f.countStart, width: levelLength, height: countLength }
-            : { x: f.countStart, y: f.levelStart, width: countLength, height: levelLength };
+        const rect = this.orient(f.levelStart, f.levelLength, f.countStart, f.countLength);
         this.clipRect.attr("x", rect.x).attr("y", rect.y).attr("width", rect.width).attr("height", rect.height);
     }
 
@@ -1158,9 +1229,7 @@ export default class Icicle {
 
             // The tab spans its column (or row) with the same gap as the cells.
             const size = Math.max(0, end - start - s.cellGap);
-            const tab: Rect = this.horizontal()
-                ? { x: start + half, y: frame.headerStart + half, width: size, height: thickness }
-                : { x: frame.headerStart + half, y: start + half, width: thickness, height: size };
+            const tab = this.orient(start + half, size, frame.headerStart + half, thickness);
             const middle = frame.headerStart + half + (thickness + this.headerFontSize * 0.7) / 2;
             // Rotated a quarter turn in the vertical orientation, reading along its row from the bottom up.
             const transform = this.horizontal()
@@ -1176,9 +1245,8 @@ export default class Icicle {
                 background.attr("x", tab.x).attr("y", tab.y).attr("width", tab.width).attr("height", tab.height);
                 this.fadeIn(g, duration);
             } else {
-                const ease = Transition.easeInEaseOutCubic;
-                label.transition("zoom").duration(duration).ease(ease).attr("transform", transform);
-                background.transition("zoom").duration(duration).ease(ease)
+                this.zoomTransition(label, duration).attr("transform", transform);
+                this.zoomTransition(background, duration)
                     .attr("x", tab.x).attr("y", tab.y).attr("width", tab.width).attr("height", tab.height);
                 g.transition("fade").duration(duration).style("opacity", 1);
             }
@@ -1201,43 +1269,60 @@ export default class Icicle {
     }
 
     /**
-     * Makes the parent of the current root the root, if it has one.
+     * Makes the parent of the current root the root, if it has one. Returns whether it did.
      */
-    private zoomOut() {
+    private zoomOut(): boolean {
         const parent = this.zoomOutTarget();
         if (parent) {
             this.render(parent);
         }
+        return !!parent;
     }
 
     /**
-     * Where zooming out goes: the parent of the root (for an expanded group, the view it was expanded from), passing
+     * Where zooming out goes: for an expanded group, the view it was expanded from; for a node, its parent, passing
      * nodes without a level, which have no cell to come back to. Null at the root of the data.
      */
     private zoomOutTarget(): DataNode | null {
-        let parent = this.layout.groupOf(this.currentRoot)?.parent
-            ?? this.records.get(this.currentRoot)?.parent
-            ?? null;
-        // A unit is not a view of its own: a group of its members goes back to the view of its parent.
-        while (parent && this.layout.unitOf(parent)) {
-            parent = this.layout.unitOf(parent)!.parent;
+        const group = this.layout.groupOf(this.currentRoot);
+        if (group) {
+            return group.zoomOutTo;
         }
+        let parent = this.records.get(this.currentRoot)?.parent ?? null;
         while (parent && parent !== this.root && this.records.get(parent)?.level === null) {
             parent = this.records.get(parent)!.parent;
         }
         return parent;
     }
 
+    /**
+     * Enter and Space act as a click; Escape and Backspace zoom out. After a zoom, the focus goes to the cell the user
+     * came from when zooming out (the group, for an expanded group), or else to the root cell of the new view, or else
+     * to the first cell.
+     */
     private keydown(event: KeyboardEvent, cell: IcicleCell) {
         if (!this.settings.enableRerootOnClick) {
             return;
         }
+        const before = this.currentRoot;
+        const cameFrom = [this.layout.groupOf(before)?.key, this.view?.rootKey];
+        let out: boolean;
         if (event.key === "Enter" || event.key === " ") {
-            event.preventDefault();
+            out = cell.key === this.view?.rootKey;
             this.click(cell);
         } else if (event.key === "Escape" || event.key === "Backspace") {
-            event.preventDefault();
+            out = true;
             this.zoomOut();
+        } else {
+            return;
+        }
+        event.preventDefault();
+
+        if (this.currentRoot !== before) {
+            const keys = (out ? cameFrom : []).concat(this.view?.rootKey);
+            const target = keys.map(key => key ? this.cellElements.get(key) : undefined).find(e => !!e)
+                ?? this.cellElements.values().next().value;
+            target?.focus();
         }
     }
 

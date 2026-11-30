@@ -2,9 +2,9 @@ import DataNode from "./../../DataNode";
 
 /**
  * What a cell stands for: a node of the data, a group of small children of one parent ("other"), or a unit of the
- * children of one parent that skip a level ("bridge", drawn in the color of the parent over the band of the unit).
+ * children of one parent that skip a level ("unit", drawn as a bridge in the color of the parent).
  */
-export type IcicleCellKind = "node" | "other" | "bridge";
+export type IcicleCellKind = "node" | "other" | "unit";
 
 /**
  * A rectangle of the icicle, in coordinates that do not depend on the size or the orientation of the drawing.
@@ -25,11 +25,11 @@ export interface IcicleCell {
      * For the root cell of an expanded group, which stands for the parent of the group in the data: the group. Null
      * for every other cell.
      */
-    part: DataNode | null;
+    expandedGroup: DataNode | null;
 
     /**
-     * The cell of the nearest ancestor that has a cell in the same view. The members of a unit have the bridge as their
-     * parent cell, and the bridge has the parent of the unit.
+     * The cell of the nearest ancestor that has a cell in the same view. The members of a unit have the unit as their
+     * parent cell, and the unit has the parent of the unit.
      */
     parent: IcicleCell | null;
 
@@ -49,7 +49,8 @@ export interface IcicleCell {
     scale: number;
 
     /**
-     * True for a node in the last level of the view that has descendants in later levels.
+     * True for a node in the last level of the view that has descendants in later levels, and for a node whose unit
+     * is cut off.
      */
     hiddenLevels: boolean;
 }
@@ -74,24 +75,25 @@ export interface IcicleView {
 }
 
 /**
- * A unit of the children of a parent that start after its first child column, made by the layout. It is sorted and
- * grouped as one child, with the total count of its members, and drawn as one bridge in the skipped column.
+ * A node made by the layout: a group of small children ("other") or a unit of the children of a parent that start
+ * after its first child column. Its children are the nodes it holds, its count their total, its id -1. A unit has no
+ * name; a group has `otherLabel` as name.
  */
-export interface IcicleUnit {
+export interface IcicleMadeNode {
+    kind: "other" | "unit";
     key: string;
     level: number;
-    parent: DataNode;
-    members: DataNode[];
-}
 
-/**
- * A group of small children, made by the layout.
- */
-export interface IcicleGroup {
-    key: string;
-    level: number;
+    /**
+     * The node whose children it holds: a node of the data, a unit or a group.
+     */
     parent: DataNode;
-    members: DataNode[];
+
+    /**
+     * The node whose view zooming out of the expanded group goes to: the nearest node above it in the layout that is
+     * not a unit. For a unit, its parent.
+     */
+    zoomOutTo: DataNode;
 }
 
 export interface IcicleLayoutOptions {
@@ -122,6 +124,11 @@ export interface IciclePlacement {
 }
 
 /**
+ * Below this, a difference between two extents is rounding.
+ */
+const EPSILON = 1e-12;
+
+/**
  * Computes which cells an icicle draws for a given root, and where.
  *
  * The visible children of a node divide its whole extent in proportion to their counts, in sort order, followed by
@@ -133,11 +140,10 @@ export interface IciclePlacement {
  * level of the view.
  *
  * An expanded group shows its members below the cell of its parent in the data, at the level of that parent, which
- * covers the whole extent. Units between the two are drawn as bridges, as in the view the group came from.
+ * covers the whole extent. Units between the two are drawn, as in the view the group came from.
  */
 export default class IcicleLayout {
-    private readonly groups: WeakMap<DataNode, IcicleGroup> = new WeakMap();
-    private readonly units: WeakMap<DataNode, IcicleUnit> = new WeakMap();
+    private readonly made: WeakMap<DataNode, IcicleMadeNode> = new WeakMap();
 
     /**
      * A key per node, independent of its id: ids can repeat in the data.
@@ -159,15 +165,17 @@ export default class IcicleLayout {
     /**
      * The group a node was made for by this layout, if any.
      */
-    public groupOf(node: DataNode): IcicleGroup | undefined {
-        return this.groups.get(node);
+    public groupOf(node: DataNode): IcicleMadeNode | undefined {
+        const made = this.made.get(node);
+        return made?.kind === "other" ? made : undefined;
     }
 
     /**
      * The unit a node was made for by this layout, if any.
      */
-    public unitOf(node: DataNode): IcicleUnit | undefined {
-        return this.units.get(node);
+    public unitOf(node: DataNode): IcicleMadeNode | undefined {
+        const made = this.made.get(node);
+        return made?.kind === "unit" ? made : undefined;
     }
 
     /**
@@ -175,18 +183,25 @@ export default class IcicleLayout {
      * data. Undefined for a node of the data.
      */
     public dataParentOf(node: DataNode): DataNode | undefined {
-        let parent: DataNode | undefined = this.groups.get(node)?.parent ?? this.units.get(node)?.parent;
-        while (parent && (this.groups.has(parent) || this.units.has(parent))) {
-            parent = this.groups.get(parent)?.parent ?? this.units.get(parent)!.parent;
+        let parent = this.made.get(node)?.parent;
+        while (parent && this.made.has(parent)) {
+            parent = this.made.get(parent)!.parent;
         }
         return parent;
+    }
+
+    /**
+     * The nodes of the data a node holds: its children, with every unit replaced by its members.
+     */
+    public dataMembersOf(node: DataNode): DataNode[] {
+        return node.children.flatMap(c => this.unitOf(c) ? this.dataMembersOf(c) : [c]);
     }
 
     /**
      * The key of the cell of a node: the key of a group or unit, or one made for a node of the data.
      */
     private cellKeyOf(node: DataNode): string {
-        return this.groups.get(node)?.key ?? this.units.get(node)?.key ?? this.keyOf(node);
+        return this.made.get(node)?.key ?? this.keyOf(node);
     }
 
     /**
@@ -207,123 +222,117 @@ export default class IcicleLayout {
     public place(root: DataNode, minExtent: number = 0, minNodeExtent: number = 0): IciclePlacement {
         const cells: IcicleCell[] = [];
         const next: Map<IcicleCell, number | null> = new Map();
+        const add = (cell: IcicleCell) => {
+            cells.push(cell);
+            next.set(cell, this.firstLevelBelow(cell.node));
+            return cell;
+        };
 
-        const visit = (node: DataNode, from: number, to: number, parent: IcicleCell | null, scale: number) => {
+        // `context` is the nearest node above that is not a unit: where zooming out of a group made below goes.
+        const visit = (node: DataNode, from: number, to: number, parent: IcicleCell | null, scale: number,
+            context: DataNode) => {
             if (to - from <= 0) {
                 return;
             }
 
             const isRoot = node === root;
-            const group = this.groups.get(node);
-            const unit = this.units.get(node);
-            // An expanded group gets a cell of its own only when its parent has none.
-            const level = group && isRoot ? (parent ? null : group.level - 1) : this.levelOfNode(node);
-            let cell: IcicleCell | null = null;
-
-            if (level !== null) {
-                cell = {
-                    key: this.cellKeyOf(node),
-                    kind: group ? "other" : unit ? "bridge" : "node",
-                    node,
-                    part: null,
-                    parent,
-                    startLevel: level,
-                    endLevel: level,
-                    from,
-                    to,
-                    scale,
-                    hiddenLevels: false
-                };
-                cells.push(cell);
-                next.set(cell, this.firstLevelBelow(node));
-            }
+            const made = this.made.get(node);
+            // An expanded group has no cell of its own.
+            const level = isRoot && made?.kind === "other" ? null : this.levelOfNode(node);
+            const cell = level === null ? null : add(this.makeCell(node, level, parent, from, to, scale));
 
             // A group that is not the root covers the nodes it holds.
-            if (!isRoot && (group || to - from < minExtent)) {
+            if (!isRoot && (made?.kind === "other" || to - from < minExtent)) {
                 return;
             }
 
             const owner = cell ?? parent;
+            const inner = made?.kind === "unit" ? context : node;
             const division = this.divide(node, to - from, minExtent, minNodeExtent);
             let position = from;
 
             division.named.forEach((child: DataNode, i: number) => {
                 const size = division.sizes[i];
-                visit(child, position, position + size, owner, size / (child.count * division.unit));
+                visit(child, position, position + size, owner, size / (child.count * division.unit), inner);
                 position += size;
             });
 
-            if (division.grouped.length > 0) {
+            const groupLevel = division.grouped.length > 0 ? this.firstLevelBelow(node) : null;
+            if (groupLevel !== null) {
                 const count = sum(division.grouped);
-                const level = this.firstLevelBelow(node);
-                if (level !== null) {
-                    const groupNode = new DataNode(-1, this.options.otherLabel, division.grouped, count, 0, {});
-                    this.groups.set(groupNode, {
-                        key: `${this.cellKeyOf(node)}/other`,
-                        level,
-                        parent: node,
-                        members: division.grouped
-                    });
-                    visit(groupNode, position, position + division.groupSize, owner,
-                        division.groupSize / (count * division.unit));
-                }
+                const groupNode = new DataNode(-1, this.options.otherLabel, division.grouped, count, 0, {});
+                this.made.set(groupNode, {
+                    kind: "other",
+                    key: `${this.cellKeyOf(node)}/other`,
+                    level: groupLevel,
+                    parent: node,
+                    zoomOutTo: inner
+                });
+                visit(groupNode, position, position + division.groupSize, owner,
+                    division.groupSize / (count * division.unit), inner);
             }
         };
 
-        const above = this.groups.has(root) ? this.expansionCells(root, cells, next) : null;
-        visit(root, 0, 1, above, 1);
+        const above = this.groupOf(root) ? this.expansionCells(root, add) : null;
+        visit(root, 0, 1, above, 1, root);
         return { root, cells, next };
+    }
+
+    private makeCell(
+        node: DataNode,
+        level: number,
+        parent: IcicleCell | null,
+        from: number,
+        to: number,
+        scale: number,
+        expandedGroup: DataNode | null = null
+    ): IcicleCell {
+        return {
+            key: this.cellKeyOf(node),
+            kind: this.made.get(node)?.kind ?? "node",
+            node,
+            expandedGroup,
+            parent,
+            startLevel: level,
+            endLevel: level,
+            from,
+            to,
+            scale,
+            hiddenLevels: false
+        };
     }
 
     /**
      * Adds the cells above the members of an expanded group: the cell of the parent of the group in the data, at its
-     * own level, followed by a bridge for every unit between that parent and the group. All cover the whole extent.
-     * Returns the cell the members go below, or null (and adds nothing) when that parent has no level: then the group
-     * is the root cell itself, one level before its members.
+     * own level, followed by a cell for every unit between that parent and the group. All cover the whole extent.
+     * Returns the cell the members go below, or null (and adds nothing) when that parent has no level: then the
+     * members fill the view without a root cell.
      */
-    private expansionCells(
-        group: DataNode,
-        cells: IcicleCell[],
-        next: Map<IcicleCell, number | null>
-    ): IcicleCell | null {
+    private expansionCells(group: DataNode, add: (cell: IcicleCell) => IcicleCell): IcicleCell | null {
         const units: DataNode[] = [];
-        let parent = this.groups.get(group)!.parent;
-        while (this.groups.has(parent) || this.units.has(parent)) {
-            if (this.units.has(parent)) {
+        let parent = this.made.get(group)!.parent;
+        while (this.made.has(parent)) {
+            if (this.unitOf(parent)) {
                 units.unshift(parent);
             }
-            parent = this.groups.get(parent)?.parent ?? this.units.get(parent)!.parent;
+            parent = this.made.get(parent)!.parent;
         }
         if (this.levelOfNode(parent) === null) {
             return null;
         }
 
-        let above: IcicleCell | null = null;
-        for (const node of [parent, ...units]) {
-            const level = this.levelOfNode(node)!;
-            const cell: IcicleCell = {
-                key: this.cellKeyOf(node),
-                kind: node === parent ? "node" : "bridge",
-                node,
-                part: node === parent ? group : null,
-                parent: above,
-                startLevel: level,
-                endLevel: level,
-                from: 0,
-                to: 1,
-                scale: 1,
-                hiddenLevels: false
-            };
-            cells.push(cell);
-            next.set(cell, this.firstLevelBelow(node));
-            above = cell;
+        let above = add(this.makeCell(parent, this.levelOfNode(parent)!, null, 0, 1, 1, group));
+        for (const unit of units) {
+            above = add(this.makeCell(unit, this.levelOfNode(unit)!, above, 0, 1, 1));
         }
         return above;
     }
 
     /**
      * Limits a placement to the levels up to `levelLimit` (and `maxLevels` from the root), and ends every cell at the
-     * level before its first descendant or at the last level.
+     * level before its first descendant or at the last level. The levels always reach the members of the units of the
+     * root cell (within `maxLevels`), so that those members can be reached. A node whose unit is cut off has hidden
+     * levels.
      */
     public view(placement: IciclePlacement, levelLimit: number = Infinity): IcicleView {
         const { root, cells, next } = placement;
@@ -331,10 +340,12 @@ export default class IcicleLayout {
             return { root, rootKey: "", cells: [], levels: [] };
         }
 
-        const rootCell = cells.find(c => c.node === root || c.part === root);
+        const rootCell = cells.find(c => c.node === root || c.expandedGroup === root);
         const firstLevel = rootCell?.startLevel ?? cells.reduce((min, c) => Math.min(min, c.startLevel), Infinity);
         const maxLevel = this.options.maxLevels === undefined ? Infinity : firstLevel + this.options.maxLevels - 1;
-        const lastAllowed = Math.min(levelLimit, maxLevel);
+        const reach = cells.filter(c => c.kind === "unit" && rootCell && ownerOf(c) === rootCell)
+            .reduce((max, c) => Math.max(max, next.get(c) ?? -Infinity), -Infinity);
+        const lastAllowed = Math.min(Math.max(levelLimit, reach), maxLevel);
 
         const copies: Map<IcicleCell, IcicleCell> = new Map();
         for (const cell of cells) {
@@ -342,15 +353,20 @@ export default class IcicleLayout {
                 continue;
             }
             const below = next.get(cell) ?? null;
-            const end = below === null
-                ? cell.startLevel
-                : Math.max(cell.startLevel, Math.min(below - 1, lastAllowed));
-            copies.set(cell, {
+            const cut = below !== null && below > lastAllowed;
+            const copy = {
                 ...cell,
                 parent: cell.parent ? copies.get(cell.parent) ?? null : null,
-                endLevel: end,
-                hiddenLevels: cell.kind === "node" && below !== null && below > lastAllowed
-            });
+                endLevel: below === null
+                    ? cell.startLevel
+                    : Math.max(cell.startLevel, Math.min(below - 1, lastAllowed)),
+                hiddenLevels: cell.kind === "node" && cut
+            };
+            copies.set(cell, copy);
+            const owner = cell.kind === "unit" && cut ? ownerOf(copy) : null;
+            if (owner?.kind === "node") {
+                owner.hiddenLevels = true;
+            }
         }
         const visible = Array.from(copies.values());
 
@@ -367,7 +383,7 @@ export default class IcicleLayout {
 
         const lastLevel = levels[levels.length - 1];
         for (const cell of visible) {
-            if (cell.kind === "other" && cell.node !== root) {
+            if (cell.kind === "other") {
                 cell.endLevel = lastLevel;
             }
         }
@@ -380,55 +396,55 @@ export default class IcicleLayout {
      * each gets. The children that start after the first child column count as one child: their unit (see
      * `childrenWithUnit`). This is the only place where group membership is decided. Shares are taken of the count of
      * the node (or of the sum of its visible children, when that is larger); extents divide the extent of the node over
-     * the visible children only, so they fill it.
+     * the visible children only, so they fill it. Without grouping, every child stays to scale.
      *
      * - A child goes into the group when its share of the count of the node is below `groupMinShare` or when
      *   `groupMaxChildren` children come before it. No group of one node is formed, and no group of every node: then
      *   the first `groupMaxChildren` nodes (at least one) keep their cell, or all of them without a maximum.
-     * - Without a minimum node extent, named children (except the first) smaller than `minExtent` join the group.
-     * - With a minimum node extent, as many named children below it as the group can pay for, largest first, are
-     *   enlarged to it; the group keeps at least the minimum itself. The rest join the group. Named children at or
-     *   above the minimum stay to scale. Without grouping, every child stays to scale.
+     * - Named children smaller than the minimum (`minNodeExtent`, at least `minExtent`; without it, `minExtent`) are
+     *   enlarged to it, largest first, as far as the group can pay for that while it keeps the minimum itself (see
+     *   `enlarge`); without `minNodeExtent` none are. The rest join the group, but the first child never does.
      */
     public divide(node: DataNode, extent: number, minExtent: number = 0, minNodeExtent: number = 0) {
         const children = this.childrenWithUnit(node).sort(this.options.compare);
         const unit = extent / (sum(children) || 1);
-        const scaled = (nodes: DataNode[]) => sum(nodes) * unit;
         const proportional = (named: DataNode[], grouped: DataNode[]) => ({
             unit,
             named,
             sizes: named.map(n => n.count * unit),
             grouped,
-            groupSize: scaled(grouped)
+            groupSize: sum(grouped) * unit
         });
 
         if (!this.options.enableGrouping) {
             return proportional(children, []);
         }
 
-        let { named, grouped } = this.groupByCount(children, Math.max(node.count, sum(children)));
-
-        const min = minNodeExtent > 0 ? Math.max(minNodeExtent, minExtent) : 0;
-        if (min === 0) {
-            // The first child always keeps its cell, so that expanding a group always shows more than the group.
-            const tiny = new Set(named.slice(1).filter(n => n.count * unit < minExtent));
-            if (tiny.size > 0 && grouped.length + tiny.size >= 2) {
-                const inGroup = new Set(grouped);
-                grouped = children.filter(n => inGroup.has(n) || tiny.has(n));
-                named = named.filter(n => !tiny.has(n));
-            }
+        const { named, grouped } = this.groupByCount(children, Math.max(node.count, sum(children)));
+        const canEnlarge = minNodeExtent > 0;
+        const min = canEnlarge ? Math.max(minNodeExtent, minExtent) : minExtent;
+        if (named.every(n => n.count * unit >= min - EPSILON)) {
             return proportional(named, grouped);
         }
+        return this.enlarge(children, named, grouped, unit, min, canEnlarge) ?? proportional(named, grouped);
+    }
 
-        if (named.every(n => n.count * unit >= min - 1e-12)) {
-            return proportional(named, grouped);
-        }
-
-        // Which children are below the minimum is decided by size, whatever the order they are drawn in. They are
-        // enlarged largest first; the first child in drawing order never joins the group (when it is not enlarged, it
-        // stays to scale), and named children at or above the minimum always stay to scale.
+    /**
+     * Enlarges the named children below the minimum that the group can pay for and moves the others to the group (see
+     * `divide`). Which children are below the minimum is decided by size, whatever the order they are drawn in; the
+     * first child in drawing order never joins the group (when it is not enlarged, it stays to scale), and named
+     * children at or above the minimum always stay to scale. Null when no choice fits.
+     */
+    private enlarge(
+        children: DataNode[],
+        named: DataNode[],
+        grouped: DataNode[],
+        unit: number,
+        min: number,
+        canEnlarge: boolean
+    ) {
         const first = named[0];
-        const candidates = named.filter(n => n.count * unit < min - 1e-12)
+        const candidates = named.filter(n => n.count * unit < min - EPSILON)
             .map((n, i) => ({ n, i }))
             .sort((a, b) => b.n.count - a.n.count || a.i - b.i)
             .map(c => c.n);
@@ -443,14 +459,14 @@ export default class IcicleLayout {
             after[j] = after[j + 1] + (j === firstAt ? 0 : candidates[j].count * unit);
         }
 
-        for (let j = candidates.length; j >= 0; j--) {
+        for (let j = canEnlarge ? candidates.length : 0; j >= 0; j--) {
             const othersCount = candidates.length - j - (firstAt >= j ? 1 : 0);
             const toGroup = grouped.length > 0 || othersCount > 1;
-            const groupSize = scaled(grouped) + (toGroup ? after[j] : 0);
+            const groupSize = sum(grouped) * unit + (toGroup ? after[j] : 0);
             const hasGroup = grouped.length > 0 || (toGroup && othersCount > 0);
             const fromGroup = hasGroup ? Math.max(0, groupSize - min) : 0;
 
-            if (cost[j] <= fromGroup + 1e-12) {
+            if (cost[j] <= fromGroup + EPSILON) {
                 const enlarged = new Set(candidates.slice(0, j));
                 // Without a group, the candidates that are not enlarged stay to scale.
                 const moved = toGroup ? new Set(candidates.slice(j).filter(n => n !== first)) : new Set<DataNode>();
@@ -465,8 +481,7 @@ export default class IcicleLayout {
                 };
             }
         }
-
-        return proportional(named, grouped);
+        return null;
     }
 
     /**
@@ -499,22 +514,13 @@ export default class IcicleLayout {
      * count of a looked-through node that is in none of its children belongs to no visible child.
      */
     public visibleChildren(node: DataNode): DataNode[] {
-        const result: DataNode[] = [];
-        for (const child of node.children) {
-            if (this.levelOfNode(child) !== null) {
-                result.push(child);
-            } else {
-                result.push(...this.visibleChildren(child));
-            }
-        }
-        return result;
+        return node.children.flatMap(c => this.levelOfNode(c) !== null ? [c] : this.visibleChildren(c));
     }
 
     /**
      * The visible children of a node, where the ones that start after the first child column are replaced by one unit
-     * in that column. The unit is a node made by the layout: no name, id -1, the members as children and their total as
-     * count, so that `sortNodes` compares it with its siblings by that total. Its members are divided the same way when
-     * the unit is laid out, so children that skip two levels form a unit within the unit.
+     * in that column. The unit is sorted with its siblings by its total (see `IcicleMadeNode`). Its members are divided
+     * the same way when the unit is laid out, so children that skip two levels form a unit within the unit.
      */
     public childrenWithUnit(node: DataNode): DataNode[] {
         const children = this.visibleChildren(node);
@@ -525,24 +531,34 @@ export default class IcicleLayout {
         }
 
         const unit = new DataNode(-1, "", later, sum(later), 0, {});
-        this.units.set(unit, { key: `${this.cellKeyOf(node)}/unit`, level: first, parent: node, members: later });
+        this.made.set(unit, { kind: "unit", key: `${this.cellKeyOf(node)}/unit`, level: first, parent: node,
+            zoomOutTo: node });
         const inUnit = new Set(later);
         return children.filter(c => !inUnit.has(c)).concat(unit);
     }
 
     private levelOfNode(node: DataNode): number | null {
-        return this.groups.get(node)?.level ?? this.units.get(node)?.level ?? this.options.levelOf(node);
+        return this.made.get(node)?.level ?? this.options.levelOf(node);
     }
 
     /**
      * The lowest level at which a descendant of the node gets a cell.
      */
     private firstLevelBelow(node: DataNode): number | null {
-        return this.visibleChildren(node).reduce<number | null>((min, child) => {
-            const level = this.levelOfNode(child)!;
-            return min === null || level < min ? level : min;
-        }, null);
+        const first = this.visibleChildren(node).reduce((min, c) => Math.min(min, this.levelOfNode(c)!), Infinity);
+        return first === Infinity ? null : first;
     }
+}
+
+/**
+ * The cell a unit belongs to: the nearest cell above it that is not a unit.
+ */
+function ownerOf(cell: IcicleCell): IcicleCell | null {
+    let current = cell.parent;
+    while (current && current.kind === "unit") {
+        current = current.parent;
+    }
+    return current;
 }
 
 function sum(nodes: DataNode[]): number {
