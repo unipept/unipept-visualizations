@@ -23,7 +23,7 @@ jobs:
           path: main
       - name: Look for develop
         id: develop
-        run: echo "count=$(git -C main ls-remote --heads origin develop | wc -l | tr -d ' ')" >> "$GITHUB_OUTPUT"
+        run: echo "count=$(git -C main ls-remote --heads origin refs/heads/develop | wc -l | tr -d ' ')" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v7
         if: steps.develop.outputs.count == '1'
         with:
