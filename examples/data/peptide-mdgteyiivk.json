@@ -1,0 +1,118 @@
+{
+    "id": 1,
+    "name": "root",
+    "count": 4,
+    "selfCount": 0,
+    "extra": {
+        "rank": "root"
+    },
+    "children": [
+        {
+            "id": 2,
+            "name": "Bacteria",
+            "count": 4,
+            "selfCount": 0,
+            "extra": {
+                "rank": "domain"
+            },
+            "children": [
+                {
+                    "id": 3,
+                    "name": "Bacillati",
+                    "count": 4,
+                    "selfCount": 0,
+                    "extra": {
+                        "rank": "kingdom"
+                    },
+                    "children": [
+                        {
+                            "id": 4,
+                            "name": "Bacillota",
+                            "count": 4,
+                            "selfCount": 0,
+                            "extra": {
+                                "rank": "phylum"
+                            },
+                            "children": [
+                                {
+                                    "id": 5,
+                                    "name": "Clostridia",
+                                    "count": 4,
+                                    "selfCount": 0,
+                                    "extra": {
+                                        "rank": "class"
+                                    },
+                                    "children": [
+                                        {
+                                            "id": 6,
+                                            "name": "Lachnospirales",
+                                            "count": 4,
+                                            "selfCount": 0,
+                                            "extra": {
+                                                "rank": "order"
+                                            },
+                                            "children": [
+                                                {
+                                                    "id": 7,
+                                                    "name": "Lachnospiraceae",
+                                                    "count": 4,
+                                                    "selfCount": 0,
+                                                    "extra": {
+                                                        "rank": "family"
+                                                    },
+                                                    "children": [
+                                                        {
+                                                            "id": 8,
+                                                            "name": "Blautia",
+                                                            "count": 4,
+                                                            "selfCount": 0,
+                                                            "extra": {
+                                                                "rank": "genus"
+                                                            },
+                                                            "children": [
+                                                                {
+                                                                    "id": 9,
+                                                                    "name": "Blautia wexlerae",
+                                                                    "count": 2,
+                                                                    "selfCount": 2,
+                                                                    "extra": {
+                                                                        "rank": "species"
+                                                                    },
+                                                                    "children": []
+                                                                },
+                                                                {
+                                                                    "id": 10,
+                                                                    "name": "Blautia difficilis",
+                                                                    "count": 1,
+                                                                    "selfCount": 1,
+                                                                    "extra": {
+                                                                        "rank": "species"
+                                                                    },
+                                                                    "children": []
+                                                                },
+                                                                {
+                                                                    "id": 11,
+                                                                    "name": "Blautia luti",
+                                                                    "count": 1,
+                                                                    "selfCount": 1,
+                                                                    "extra": {
+                                                                        "rank": "species"
+                                                                    },
+                                                                    "children": []
+                                                                }
+                                                            ]
+                                                        }
+                                                    ]
+                                                }
+                                            ]
+                                        }
+                                    ]
+                                }
+                            ]
+                        }
+                    ]
+                }
+            ]
+        }
+    ]
+}

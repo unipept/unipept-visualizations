@@ -267,6 +267,9 @@ code.install::before { color: var(--text-dim); content: "$ "; }
    drawing, and auto margins then centre it; when the drawing is the wider of
    the two the margins collapse to zero and the stage scrolls instead. */
 .stage > div { margin-inline: auto; width: fit-content; }
+/* A visualization that follows the width of its element (such as an icicle with autoResize) needs the element to
+   take the width of the stage rather than the width of the drawing. */
+.stage > .fills-stage { width: auto; }
 /* Several examples stack more than one visualization on a single stage. */
 .stage > * + * { border-top: 1px solid #eeeef2; margin-top: 1.25rem; padding-top: 1.25rem; }
 
@@ -284,6 +287,54 @@ code.install::before { color: var(--text-dim); content: "$ "; }
     transition: background .15s, border-color .15s;
 }
 .controls button:hover { background: var(--bg-sunken); border-color: var(--text-dim); }
+
+/* The icicle playground: the stage at full width, with a panel of settings under it. The groups of settings are
+   columns that wrap onto more rows as the page gets narrower. */
+.playground { display: flex; flex-direction: column; gap: 1.5rem; }
+.panel {
+    background: var(--bg-raised);
+    border: 1px solid var(--border);
+    border-radius: .75rem;
+    display: grid;
+    font-size: .9rem;
+    gap: 1.25rem 2rem;
+    grid-template-columns: repeat(auto-fill, minmax(min(16rem, 100%), 1fr));
+    padding: 1.1rem 1.25rem;
+}
+.panel fieldset { border: 0; display: flex; flex-direction: column; gap: .5rem; margin: 0; min-width: 0; padding: 0; }
+.panel legend {
+    color: var(--text-dim);
+    font-size: .74rem;
+    font-weight: 500;
+    letter-spacing: .07em;
+    margin-bottom: .4rem;
+    padding: 0;
+    text-transform: uppercase;
+}
+.panel label { align-items: center; display: flex; gap: .75rem; justify-content: space-between; white-space: nowrap; }
+.panel label.check { justify-content: flex-start; gap: .5rem; }
+.panel select, .panel input[type=number] {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: .4rem;
+    color: var(--text);
+    font: inherit;
+    max-width: 11.5rem;
+    padding: .25rem .4rem;
+}
+.panel .range { align-items: center; display: flex; flex: 1 1 auto; gap: .4rem; justify-content: flex-end; min-width: 0; }
+.panel .range input[type=range] { flex: 1 1 5rem; max-width: 7rem; min-width: 2rem; }
+.panel .range input.value { flex: none; font-family: var(--font-mono); font-size: .82rem; text-align: right; width: 4.6rem; }
+.panel .unit { color: var(--text-dim); flex: none; font-size: .78rem; white-space: nowrap; width: 3.4rem; }
+.panel .controls { align-self: end; margin-top: 0; }
+.event-log {
+    color: var(--text-dim);
+    font-family: var(--font-mono);
+    font-size: .82rem;
+    margin: .75rem 0 0;
+    min-height: 1.4em;
+    overflow-wrap: anywhere;
+}
 
 .source { margin-top: 3rem; }
 .source pre {

@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Icicle playground &middot; Unipept Visualizations</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 16 16%27%3E%3Ccircle cx=%278%27 cy=%278%27 r=%277%27 fill=%27%23a0248c%27/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&family=Roboto+Mono:wght@400&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="examples.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/d3/7.9.0/d3.min.js"></script>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="wrap">
+    <a class="crumb-home" href="index.html">Examples</a>
+    <span class="crumb-sep">/</span>
+    <span class="crumb">Icicle &middot; Playground</span>
+  </div>
+</header>
+
+<main class="wrap example">
+  <h1>Icicle playground</h1>
+  <p class="lede">The same icicle with its main settings on the controls under it. The icicle follows the width of the
+    page (<code>autoResize: "width"</code>), and <strong>Min column width</strong> (<code>minLevelSize</code>) shows only as
+    many levels as fit: zoom into a cell to see the levels below it. A chevron marks a cell with hidden levels, and the
+    line under the chart says which levels are shown. Every change builds the icicle again and keeps
+    the node you zoomed into. The two peptide data sets are the taxa of the proteins that match one peptide:
+    <code>MDGTEYIIVK</code> matches 4 proteins in one genus, <code>AALTER</code> matches 10,000 proteins in every
+    domain, from 6,458 species. Every number can be dragged or typed. Click a cell, an <code>other</code> cell included, to
+    zoom in; click the first column, right-click or press Escape to zoom out. The cells can also be reached with Tab and
+    opened with Enter. A count that is in no child takes no room; the tooltip of its node gives it.</p>
+
+  <div class="playground">
+    <div>
+      <figure class="stage"><div id="d3Icicle" class="fills-stage"></div></figure>
+      <p class="event-log"><span id="levels"></span> <span id="log">Hover or click a cell.</span></p>
+    </div>
+
+    <form class="panel" id="controls">
+      <fieldset>
+        <legend>Data</legend>
+        <label>Data set
+          <select name="dataset">
+            <option value="peptide-mdgteyiivk">Peptide MDGTEYIIVK</option>
+            <option value="peptide-aalter">Peptide AALTER</option>
+            <option value="small">Small</option>
+            <option value="taxonomy">Taxonomy</option>
+            <option value="large">Large (5,725 nodes)</option>
+            <option value="flare">Flare</option>
+          </select>
+        </label>
+        <label>Levels
+          <select name="levels">
+            <option value="main">Main ranks</option>
+            <option value="all">All ranks</option>
+            <option value="depth">Depth</option>
+          </select>
+        </label>
+        <label>Max levels
+          <span class="range"><input class="value" name="maxLevels" type="number" min="0" max="40" step="1" value="0" title="0 shows every level"><span class="unit">all = 0</span></span>
+        </label>
+      </fieldset>
+
+      <fieldset>
+        <legend>Layout</legend>
+        <label>Orientation
+          <select name="orientation">
+            <option value="horizontal">Left to right</option>
+            <option value="vertical">Top to bottom</option>
+          </select>
+        </label>
+        <label>Height
+          <span class="range"><input type="range" data-for="height" aria-label="Height" min="200" max="1000" step="10" value="560"><input class="value" name="height" type="number" aria-label="Height (px)" min="100" max="4000" step="10" value="560"><span class="unit">px</span></span>
+        </label>
+        <label>Gap
+          <span class="range"><input type="range" data-for="cellGap" aria-label="Gap" min="0" max="8" step="1" value="3"><input class="value" name="cellGap" type="number" aria-label="Gap (px)" min="0" max="40" step="0.5" value="3"><span class="unit">px</span></span>
+        </label>
+        <label>Radius
+          <span class="range"><input type="range" data-for="cornerRadius" aria-label="Radius" min="0" max="12" step="1" value="2"><input class="value" name="cornerRadius" type="number" aria-label="Radius (px)" min="0" max="60" step="1" value="2"><span class="unit">px</span></span>
+        </label>
+        <label>Min column width
+          <span class="range"><input type="range" data-for="minLevelSize" aria-label="Min column width" min="0" max="240" step="5" value="120"><input class="value" name="minLevelSize" type="number" aria-label="Min column width (px)" min="0" max="2000" step="1" value="120"><span class="unit">px</span></span>
+        </label>
+        <label>Label padding
+          <span class="range"><input type="range" data-for="labelPadding" aria-label="Label padding" min="0" max="12" step="1" value="6"><input class="value" name="labelPadding" type="number" aria-label="Label padding (px)" min="0" max="40" step="1" value="6"><span class="unit">px</span></span>
+        </label>
+        <label class="check"><input name="headers" type="checkbox" checked> Level headers</label>
+        <label class="check"><input name="hideEmptyLevels" type="checkbox" checked> Hide empty levels</label>
+        <label class="check"><input name="weighted" type="checkbox" checked> Size columns after labels</label>
+      </fieldset>
+
+      <fieldset>
+        <legend>Grouping</legend>
+        <label class="check"><input name="grouping" type="checkbox" checked> Group small children</label>
+        <label>Min share
+          <span class="range"><input type="range" data-for="minShare" aria-label="Min share" min="0" max="20" step="0.5" value="2"><input class="value" name="minShare" type="number" aria-label="Min share (%)" min="0" max="100" step="0.1" value="2"><span class="unit">%</span></span>
+        </label>
+        <label>Max children
+          <span class="range"><input class="value" name="maxChildren" type="number" min="0" max="500" step="1" value="6" title="0 means no maximum"><span class="unit">none = 0</span></span>
+        </label>
+        <label>Min node size
+          <span class="range"><input type="range" data-for="minNodeSize" aria-label="Min node size" min="0" max="40" step="1" value="18"><input class="value" name="minNodeSize" type="number" aria-label="Min node size (px)" min="0" max="400" step="1" value="18"><span class="unit">px</span></span>
+        </label>
+        <label class="check"><input name="expandOther" type="checkbox" checked> Expand "other" on click</label>
+      </fieldset>
+
+      <fieldset>
+        <legend>Colour</legend>
+        <label>Scheme
+          <select name="scheme">
+            <option value="default">Default</option>
+            <option value="okabeIto">Colour-blind safe</option>
+            <option value="blue">Single hue</option>
+          </select>
+        </label>
+        <label>Lighten with depth
+          <span class="range"><input type="range" data-for="lightening" aria-label="Lighten with depth" min="0" max="1.5" step="0.25" value="1"><input class="value" name="lightening" type="number" aria-label="Lighten with depth (×)" min="0" max="3" step="0.05" value="1"><span class="unit">×</span></span>
+        </label>
+      </fieldset>
+
+      <fieldset>
+        <legend>Display</legend>
+        <label class="check"><input name="secondary" type="checkbox" checked> Show counts</label>
+        <label>Animation
+          <span class="range"><input type="range" data-for="duration" aria-label="Animation" min="0" max="2000" step="50" value="500"><input class="value" name="duration" type="number" aria-label="Animation (ms)" min="0" max="10000" step="10" value="500"><span class="unit">ms</span></span>
+        </label>
+      </fieldset>
+
+      <div class="controls">
+        <button id="reset" type="button">Reset zoom</button>
+      </div>
+    </form>
+
+  </div>
+
+<script type="module" data-source>
+    import { Icicle } from "../dist/unipept-visualizations.js";
+
+    const allRanks = [
+        "domain", "kingdom", "subkingdom", "superphylum", "phylum", "subphylum", "superclass", "class", "subclass",
+        "infraclass", "superorder", "order", "suborder", "infraorder", "parvorder", "superfamily", "family",
+        "subfamily", "tribe", "subtribe", "genus", "subgenus", "species group", "species subgroup", "species",
+        "subspecies", "varietas", "forma"
+    ];
+    const mainRanks = ["domain", "kingdom", "phylum", "class", "order", "family", "genus", "species"];
+
+    const schemes = {
+        // The library's own palette.
+        default: undefined,
+        // Okabe and Ito, readable with every common form of colour blindness.
+        okabeIto: ["#0072b2", "#e69f00", "#009e73", "#cc79a7", "#56b4e9", "#d55e00", "#f0e442", "#999999"],
+        blue: ["#2e6093"]
+    };
+
+    // Older Unipept data names the top rank "superkingdom".
+    const rankOf = node => node.extra?.rank === "superkingdom" ? "domain" : node.extra?.rank;
+
+    // small.json and large.json use the format of the Unipept API, with the counts under `data`.
+    const fromApiFormat = node => ({
+        id: node.id,
+        name: node.name,
+        count: node.data.count,
+        selfCount: node.data.self_count,
+        extra: { rank: node.rank ?? node.data.rank },
+        children: (node.children ?? []).map(fromApiFormat)
+    });
+
+    const datasets = {};
+    async function load(name) {
+        if (!datasets[name]) {
+            const data = await d3.json(`data/${name}.json`);
+            datasets[name] = data.data ? fromApiFormat(data) : data;
+        }
+        return datasets[name];
+    }
+
+    const hasKnownRank = node => allRanks.includes(rankOf(node)) || (node.children ?? []).some(hasKnownRank);
+
+    const form = document.getElementById("controls");
+    const element = document.getElementById("d3Icicle");
+    const log = document.getElementById("log");
+    const levelsLine = document.getElementById("levels");
+
+    let icicle = null;
+    let rootId = null;
+
+    function describe(event, node) {
+        const share = node.extra?.grouped ? ` (${node.extra.grouped.length} grouped nodes)` : "";
+        log.textContent = `${event}: ${node.name || "(no name)"}, id ${node.id}, count ${node.count}${share}`;
+    }
+
+    async function build() {
+        const values = Object.fromEntries(new FormData(form));
+        const checked = name => form.elements[name].checked;
+
+        const data = await load(values.dataset);
+        const hasRanks = hasKnownRank(data);
+        form.elements.levels.disabled = !hasRanks;
+
+        const byRank = hasRanks && values.levels !== "depth";
+        const ranks = values.levels === "all" ? allRanks : mainRanks;
+        const zoomedInto = rootId;
+
+        icicle = new Icicle(element, data, {
+            // The width follows the element, which fills the stage; the height stays as set.
+            autoResize: "width",
+            minLevelSize: Number(values.minLevelSize),
+            height: Number(values.height),
+            orientation: values.orientation,
+            levels: Number(values.maxLevels) || undefined,
+            levelNames: byRank ? ranks : [],
+            getLevel: byRank ? d => ranks.indexOf(rankOf(d.data)) : d => d.depth,
+            enableLevelHeaders: checked("headers"),
+            hideEmptyLevels: checked("hideEmptyLevels"),
+            levelWeights: checked("weighted") ? "labels" : "equal",
+            ...(schemes[values.scheme] ? { colorPalette: schemes[values.scheme] } : {}),
+            colorLightening: Number(values.lightening),
+            enableExpandOther: checked("expandOther"),
+            labelPadding: Number(values.labelPadding),
+            cellGap: Number(values.cellGap),
+            cornerRadius: Number(values.cornerRadius),
+            enableGrouping: checked("grouping"),
+            groupMinShare: Number(values.minShare) / 100,
+            minNodeSize: Number(values.minNodeSize),
+            groupMaxChildren: Number(values.maxChildren) || Infinity,
+            enableSecondaryLabels: checked("secondary"),
+            animationDuration: Number(values.duration),
+            rerootCallback: node => {
+                rootId = node.id;
+                describe("reroot", node);
+            },
+            visibleLevelsCallback: (visible, all) => {
+                const name = level => byRank ? ranks[level] ?? "group" : `depth ${level}`;
+                const first = all.indexOf(visible[0]) + 1;
+                const last = all.indexOf(visible[visible.length - 1]) + 1;
+                levelsLine.textContent = visible.length === 0 ? "" :
+                    `Levels ${first}–${last} of ${all.length} (${name(visible[0])} to ${name(visible[visible.length - 1])}).`;
+            },
+            clickCallback: node => describe("click", node),
+            mouseIn: node => describe("mouse in", node),
+            mouseOut: node => describe("mouse out", node)
+        });
+
+        if (zoomedInto !== null && zoomedInto !== data.id) {
+            icicle.reroot(zoomedInto);
+        }
+    }
+
+    form.addEventListener("input", event => {
+        const target = event.target;
+        // A slider and its number field show the same value; the number field is the one the settings are read from.
+        if (target.dataset.for) {
+            form.elements[target.dataset.for].value = target.value;
+        } else if (target.classList.contains("value")) {
+            // A number that is being typed, or that the setting does not allow, waits for the next change.
+            if (target.value === "" || !target.checkValidity()) {
+                return;
+            }
+            const slider = form.querySelector(`[data-for="${target.name}"]`);
+            if (slider) {
+                slider.value = target.value;
+            }
+        }
+        if (target.name === "dataset") {
+            rootId = null;
+        }
+        build();
+    });
+    document.getElementById("reset").addEventListener("click", () => {
+        rootId = null;
+        icicle?.reset();
+    });
+
+    build();
+</script>
+
+  <section class="source">
+    <p class="section-label">Source</p>
+    <pre><code data-source-target></code></pre>
+  </section>
+</main>
+
+<script type="module" src="examples.js"></script>
+</body>
+</html>
