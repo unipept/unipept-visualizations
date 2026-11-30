@@ -29,6 +29,11 @@ const OTHER_COLOR = "#ececf0";
 const ZIGZAG = "M0,0 l2.5,-3 l3,6 l3,-6 l3,6 l2.5,-3";
 const CHEVRON = "M-2,-4 L2,0 L-2,4";
 
+/**
+ * Draws a hierarchy as levels of cells. The children of a cell divide it in proportion to their counts; a count that is
+ * in no child takes no room, so a cell shows its share among its siblings rather than its count against the whole
+ * chart, and the tooltip gives the count that is in no child.
+ */
 export default class Icicle {
     private readonly settings: IcicleSettings;
     private readonly root: DataNode;
@@ -49,6 +54,7 @@ export default class Icicle {
     private clipRect: d3.Selection<SVGRectElement, unknown, null, undefined>;
 
     private resizeObserver: ResizeObserver | null = null;
+    private readonly teardown = () => this.stopFollowing();
     private pendingSize: { width: number, height: number } | null = null;
     private frameRequest: number | null = null;
 
@@ -93,7 +99,10 @@ export default class Icicle {
             .append("svg")
             .attr("version", "1.1")
             .attr("xmlns", "http://www.w3.org/2000/svg")
-            .style("font-family", this.settings.font);
+            .style("font-family", this.settings.font)
+            // A drawing that follows its element must not keep that element (a flex or grid item, for example) from
+            // getting narrower than the drawing.
+            .style("max-width", this.settings.autoResize === "off" ? "none" : "100%");
         this.setSvgSize();
 
         // Cells that move out of view during a zoom are cut off at the border of the room for the cells, so that they
@@ -110,11 +119,18 @@ export default class Icicle {
     }
 
     /**
-     * Stops following the size of the element and removes what the icicle drew from it, including its tooltip.
+     * Stops following the size of the element and, while the icicle still owns the element, removes what it drew and
+     * its class, and hides its tooltip. Calling it again does nothing.
      */
     public destroy() {
         this.stopFollowing();
-        HostUtilities.clear(this.element, this.settings.tooltipContainer);
+        HostUtilities.offClear(this.element, this.teardown);
+        // An element that another visualization took over is left alone.
+        if (this.ownsElement()) {
+            Tooltip.hideFor(this.element, this.settings.tooltipContainer);
+            this.svg.remove();
+            this.element.classList.remove(this.settings.className);
+        }
     }
 
     /**
@@ -127,13 +143,17 @@ export default class Icicle {
     /**
      * Change the root of the visualization to the node with a given ID. If no node was found, nothing happens. A group
      * of merged children has no ID of its own and cannot be the target. A node without a level has no cell: the view
-     * then shows its visible descendants, and zooming out goes to the nearest ancestor with a cell.
+     * then shows its visible descendants, and zooming out goes to the nearest ancestor with a cell. When ids repeat,
+     * the first node with the id in tree order (depth first) is taken.
      *
      * @param nodeId ID of the node that should now become the new root of the tree.
      * @param triggerCallback Should the `rerootCallback` be triggered for this node?
      */
     public reroot(nodeId: number, triggerCallback: boolean = true) {
-        const node = Array.from(this.records.keys()).find((n: DataNode) => n.id === nodeId);
+        const find = (n: DataNode): DataNode | undefined => n.id === nodeId
+            ? n
+            : n.children.reduce<DataNode | undefined>((found, c) => found ?? find(c), undefined);
+        const node = find(this.root);
         if (node) {
             this.render(node, triggerCallback);
         }
@@ -216,7 +236,7 @@ export default class Icicle {
             for (let a = node.parent; a && ancestorLevel === null; a = a.parent) {
                 ancestorLevel = this.records.get(a.data)!.level;
             }
-            const requested = this.settings.getLevel(node);
+            const requested = Math.round(this.settings.getLevel(node));
             const level = !Number.isFinite(requested) || requested < 0
                 ? null
                 : ancestorLevel === null ? requested : Math.max(requested, ancestorLevel + 1);
@@ -279,7 +299,7 @@ export default class Icicle {
             }
         });
         this.resizeObserver.observe(this.element);
-        HostUtilities.onClear(this.element, () => this.stopFollowing());
+        HostUtilities.onClear(this.element, this.teardown);
     }
 
     /**
@@ -630,7 +650,7 @@ export default class Icicle {
         return {
             kind: group ? "other" : "node",
             grouped: group ? group.members : [],
-            parent: group ? group.parent : record?.parent ?? null,
+            parent: group ? this.dataParentOf(node) : record?.parent ?? null,
             branch: record?.branch ?? -1,
             depth: record?.depth ?? 0,
             hiddenLevels: cell?.hiddenLevels ?? false,
@@ -734,9 +754,11 @@ export default class Icicle {
             .on("click", (_e: MouseEvent, d: IcicleCell) => this.click(d))
             .on("keydown", (e: KeyboardEvent, d: IcicleCell) => this.keydown(e, d))
             .on("contextmenu", (e: MouseEvent) => {
-                e.preventDefault();
-                if (s.enableRerootOnClick) {
-                    this.zoomOut();
+                // The context menu is only replaced when the right click zooms out.
+                const parent = s.enableRerootOnClick ? this.zoomOutTarget() : null;
+                if (parent) {
+                    e.preventDefault();
+                    this.render(parent);
                 }
             })
             .on("mouseover", (e: MouseEvent, d: IcicleCell) => {
@@ -922,7 +944,8 @@ export default class Icicle {
                     label.interrupt("fade").style("opacity", 0).text(text);
                 }
                 label.transition("zoom").duration(duration).ease(ease).attr("x", lines.x).attr("y", y);
-                if (changed || label.style("opacity") !== "1") {
+                // The inline opacity, which the transitions set, says whether the label is shown already.
+                if (changed || label.node()!.style.opacity !== "1") {
                     this.fadeIn(label, duration, text ? 1 : 0);
                 }
             };
@@ -1045,14 +1068,36 @@ export default class Icicle {
      * Makes the parent of the current root the root, if it has one.
      */
     private zoomOut() {
-        // A node without a level has no cell to come back to: go on to the nearest ancestor that has one.
-        let parent = this.infoFor(this.currentRoot).parent;
-        while (parent && parent !== this.root && this.records.get(parent)?.level === null) {
-            parent = this.records.get(parent)!.parent;
-        }
+        const parent = this.zoomOutTarget();
         if (parent) {
             this.render(parent);
         }
+    }
+
+    /**
+     * Where zooming out goes: the parent of the root (for an expanded group, the view it was expanded from), passing
+     * nodes without a level, which have no cell to come back to. Null at the root of the data.
+     */
+    private zoomOutTarget(): DataNode | null {
+        let parent = this.layout.groupOf(this.currentRoot)?.parent
+            ?? this.records.get(this.currentRoot)?.parent
+            ?? null;
+        while (parent && parent !== this.root && this.records.get(parent)?.level === null) {
+            parent = this.records.get(parent)!.parent;
+        }
+        return parent;
+    }
+
+    /**
+     * The parent in the data of the nodes in a group: for a group within an expanded group, the parent of the outer
+     * group.
+     */
+    private dataParentOf(groupNode: DataNode): DataNode | null {
+        let parent: DataNode | null = this.layout.groupOf(groupNode)?.parent ?? null;
+        while (parent && this.layout.groupOf(parent)) {
+            parent = this.layout.groupOf(parent)!.parent;
+        }
+        return parent;
     }
 
     private keydown(event: KeyboardEvent, cell: IcicleCell) {

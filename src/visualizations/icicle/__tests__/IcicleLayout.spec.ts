@@ -136,6 +136,37 @@ describe("IcicleLayout", () => {
         });
     });
 
+    it("should give nodes with the same id cells of their own", () => {
+        const data: DataNodeLike = {
+            id: 1, name: "root", count: 10, selfCount: 0, children: [
+                { id: 7, name: "x", count: 6, selfCount: 6 },
+                { id: 7, name: "y", count: 4, selfCount: 4 }
+            ]
+        };
+        const { root, layout } = layoutFor(data, { root: 0, x: 1, y: 1 });
+        const view = layout.compute(root);
+
+        const x = cellNamed(view.cells, "x");
+        const y = cellNamed(view.cells, "y");
+        expect(x.key).not.toEqual(y.key);
+        expect(new Set(view.cells.map(c => c.key)).size).toEqual(view.cells.length);
+    });
+
+    it("should keep the ids as given and give missing ids ones that collide with none", () => {
+        const root = new IciclePreprocessor().preprocessData({
+            name: "root", count: 3, selfCount: 0, children: [
+                { id: 0, name: "zero", count: 1, selfCount: 1 },
+                { id: 1, name: "one", count: 1, selfCount: 1 },
+                { name: "none", count: 1, selfCount: 1 }
+            ]
+        });
+
+        expect(root.children.map(c => c.id).slice(0, 2)).toEqual([0, 1]);
+        const ids = [root.id, ...root.children.map(c => c.id)];
+        expect(new Set(ids).size).toEqual(4);
+        expect(ids.filter(id => id > 1)).toHaveLength(2);
+    });
+
     describe("grouping", () => {
         const grouping = { enableGrouping: true };
         const groupOf = (view: IcicleView) => view.cells.find(c => c.kind === "other" && c.node !== view.root);
@@ -169,7 +200,11 @@ describe("IcicleLayout", () => {
             expect(groupOf(single.layout.compute(single.root))).toBeUndefined();
 
             const every = flat([4, 3, 3, 2, 1]);
-            const capped = layoutFor(every.data, every.levels, { ...grouping, groupMinShare: 0.5, groupMaxChildren: 2 });
+            const capped = layoutFor(every.data, every.levels, {
+                ...grouping,
+                groupMinShare: 0.5,
+                groupMaxChildren: 2
+            });
             const cappedNames = childrenOfRoot(capped.layout.compute(capped.root)).map(c => c.node.name);
             expect(cappedNames).toEqual(["c0", "c1", "other"]);
             const uncapped = layoutFor(every.data, every.levels, { ...grouping, groupMinShare: 0.5 });
@@ -401,6 +436,43 @@ describe("IcicleLayout", () => {
             expect(cells[3].node.count).toEqual(15);
         });
 
+        it("should never make larger children smaller, whatever the sort order", () => {
+            const byName = {
+                enableGrouping: true,
+                compare: (a: DataNode, b: DataNode) => a.name.localeCompare(b.name)
+            };
+
+            // No group to pay for the small children: everything stays to scale.
+            const probe: DataNodeLike = {
+                name: "root", count: 100, selfCount: 0, children: [
+                    { name: "a", count: 2, selfCount: 2 },
+                    { name: "b", count: 60, selfCount: 60 },
+                    { name: "c", count: 1, selfCount: 1 },
+                    { name: "d", count: 37, selfCount: 37 }
+                ]
+            };
+            const levels = { root: 0, a: 1, b: 1, c: 1, d: 1, e: 1 };
+            const plain = layoutFor(probe, levels, byName);
+            const cells = childrenOfRoot(plain.layout.compute(plain.root, 0, 0.05));
+            expect(cells.map(c => c.node.name)).toEqual(["a", "b", "c", "d"]);
+            expect(cells.map(extentOf)).toEqual([0.02, 0.6, 0.01, 0.37].map(x => expect.closeTo(x, 9)));
+
+            // A group pays: the small ones get the minimum, in drawing order, and b keeps its share.
+            const withGroup: DataNodeLike = {
+                name: "root", count: 100, selfCount: 0, children: [
+                    { name: "a", count: 3, selfCount: 3 },
+                    { name: "b", count: 50, selfCount: 50 },
+                    { name: "c", count: 2, selfCount: 2 },
+                    { name: "d", count: 40, selfCount: 40 },
+                    { name: "e", count: 5, selfCount: 5 }
+                ]
+            };
+            const grouped = layoutFor(withGroup, levels, { ...byName, groupMaxChildren: 3 });
+            const groupedCells = childrenOfRoot(grouped.layout.compute(grouped.root, 0, 0.05));
+            expect(groupedCells.map(c => c.node.name)).toEqual(["a", "b", "c", "other"]);
+            expect(groupedCells.map(extentOf)).toEqual([0.05, 0.5, 0.05, 0.4].map(x => expect.closeTo(x, 9)));
+        });
+
         it("should give the minimum to fewer children, largest first, and group the rest", () => {
             const { data, levels } = flat([10, 9, 8, 7, 6, 5, 4, 3, 2, 1]);
             const { root, layout } = layoutFor(data, levels, { enableGrouping: true });
@@ -524,7 +596,8 @@ describe("IcicleLayout", () => {
                 const width = 1 + Math.floor(random() * (depth === 0 ? 6 : 25));
                 const children = Array.from({ length: width }, (_v, i) => grow(`${name}.${i}`, depth + 1));
                 const self = Math.floor(random() * 5);
-                return { name, count: children.reduce((total, c) => total + c.count, 0) + self, selfCount: self, children };
+                const count = children.reduce((total, c) => total + c.count, 0) + self;
+                return { name, count, selfCount: self, children };
             };
             return grow("g", 0);
         };
@@ -536,7 +609,8 @@ describe("IcicleLayout", () => {
             { enableGrouping: false, minExtent: 0, minNodeExtent: 18 / 500 }
         ];
 
-        for (const [name, data] of Object.entries({ taxonomy: taxonomyObject as DataNodeLike, generated: generated() })) {
+        const trees = { taxonomy: taxonomyObject as DataNodeLike, generated: generated() };
+        for (const [name, data] of Object.entries(trees)) {
             it(`should fill the extent of the root with its children in every view of the ${name} tree`, () => {
                 const root = new IciclePreprocessor().preprocessData(data);
                 const depth = new Map<DataNode, number>();

@@ -37,4 +37,13 @@ export default class HostUtilities {
     public static onClear(element: HTMLElement, teardown: () => void): void {
         teardowns.set(element, teardown);
     }
+
+    /**
+     * Withdraws a registration made with `onClear`, if it is still the one for the element.
+     */
+    public static offClear(element: HTMLElement, teardown: () => void): void {
+        if (teardowns.get(element) === teardown) {
+            teardowns.delete(element);
+        }
+    }
 }

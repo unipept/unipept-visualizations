@@ -6,6 +6,7 @@ import { JSDOM } from "jsdom";
 import Icicle from "./../Icicle";
 import DataNode from "./../../../DataNode";
 import HostUtilities from "./../../../utilities/HostUtilities";
+import Treemap from "./../../treemap/Treemap";
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 
 import puppeteer from "puppeteer";
@@ -139,7 +140,8 @@ describe("Icicle", () => {
 
             expect(cellNamed(element, long).querySelector("text.label")!.textContent).toEqual("");
             // Both columns hold only short labels, so they get the same width.
-            const width = (name: string) => Number(cellNamed(element, name).querySelector("rect")!.getAttribute("width"));
+            const width = (name: string) =>
+                Number(cellNamed(element, name).querySelector("rect")!.getAttribute("width"));
             expect(width("Big")).toBeCloseTo(width("root"), 0);
         });
 
@@ -196,7 +198,74 @@ describe("Icicle", () => {
             expect(compressed.length).toBeGreaterThan(0);
             expect(compressed.some(g => g.querySelector("path.scale-mark") !== null)).toBe(true);
             // Marks are only drawn where they show.
-            expect(cellsOf(element).filter(g => data(g).kind === "node" && g.querySelector("path.scale-mark"))).toHaveLength(0);
+            const marked = cellsOf(element).filter(g => data(g).kind === "node" && g.querySelector("path.scale-mark"));
+            expect(marked).toHaveLength(0);
+        });
+    });
+
+    describe("data", () => {
+        it("should draw nodes with the same id in cells of their own, and keep an id of 0", async() => {
+            const jsDom = createTestDom();
+            const element = jsDom.window.document.getElementById("visualization")!;
+            const clicked: number[] = [];
+            const settings = new IcicleSettings();
+            settings.clickCallback = (d: DataNode) => clicked.push(d.id);
+            settings.enableRerootOnClick = false;
+            settings.animationDuration = 0;
+
+            new Icicle(element, {
+                id: 0, name: "root", count: 10, selfCount: 0, children: [
+                    { id: 7, name: "x", count: 6, selfCount: 6 },
+                    { id: 7, name: "y", count: 4, selfCount: 4 }
+                ]
+            }, settings);
+            await waitForCondition(() => !!element.querySelector("g.cell rect[width]"), 2000, 100);
+            await waitForPromises(100);
+
+            const y = (name: string) => Number(cellNamed(element, name).querySelector("rect")!.getAttribute("y"));
+            expect(cellsOf(element)).toHaveLength(3);
+            expect(y("x")).not.toEqual(y("y"));
+
+            dispatch(jsDom, cellNamed(element, "root"), "click");
+            expect(clicked).toEqual([0]);
+        });
+
+        it("should round levels, so that a fractional level gets a column", async() => {
+            const jsDom = createTestDom();
+            const element = jsDom.window.document.getElementById("visualization")!;
+            const settings = new IcicleSettings();
+            settings.getLevel = d => d.depth * 1.1;
+            settings.hideEmptyLevels = false;
+            await createIcicle(jsDom, settings);
+
+            const values = Array.from(element.querySelectorAll("g.cell > rect"))
+                .flatMap(r => ["x", "y", "width", "height"].map(a => Number(r.getAttribute(a))));
+            expect(values.every(Number.isFinite)).toBe(true);
+        });
+    });
+
+    describe("teardown", () => {
+        it("should leave an element that another visualization took over alone", async() => {
+            const jsDom = createTestDom();
+            const element = jsDom.window.document.getElementById("visualization")!;
+            const icicle = await createIcicle(jsDom, new IcicleSettings());
+
+            new Treemap(element, taxonomyObject, { width: 400, height: 300 } as any);
+            const before = element.innerHTML;
+            icicle.destroy();
+            expect(element.innerHTML).toEqual(before);
+            expect(element.classList.contains("treemap")).toBe(true);
+        });
+
+        it("should remove what it drew and its class, and do nothing when destroyed again", async() => {
+            const jsDom = createTestDom();
+            const element = jsDom.window.document.getElementById("visualization")!;
+            const icicle = await createIcicle(jsDom, new IcicleSettings());
+
+            icicle.destroy();
+            expect(element.querySelector("svg")).toBeNull();
+            expect(element.classList.contains("icicle")).toBe(false);
+            expect(() => icicle.destroy()).not.toThrow();
         });
     });
 
@@ -316,6 +385,60 @@ describe("Icicle", () => {
             expect(roots[roots.length - 1][0]).toEqual("Mammalia");
         });
 
+        it("should only take the right click when it zooms out", async() => {
+            const jsDom = createTestDom();
+            const element = jsDom.window.document.getElementById("visualization")!;
+            const rightClick = (target: Element) => {
+                const event = new jsDom.window.MouseEvent("contextmenu", { bubbles: true, cancelable: true });
+                target.dispatchEvent(event);
+                return event.defaultPrevented;
+            };
+
+            const icicle = await createIcicle(jsDom, new IcicleSettings());
+            // At the root of the data there is nothing to zoom out to.
+            expect(rightClick(cellNamed(element, "Bacteria"))).toBe(false);
+            icicle.reroot(2);
+            await waitForPromises(200);
+            expect(rightClick(cellNamed(element, "Bacteria"))).toBe(true);
+            await waitForPromises(200);
+            expect(cellsOf(element).some(g => data(g).node.name === "Eukaryota")).toBe(true);
+
+            const fixed = createTestDom();
+            const settings = new IcicleSettings();
+            settings.enableRerootOnClick = false;
+            await createIcicle(fixed, settings);
+            const host = fixed.window.document.getElementById("visualization")!;
+            expect(rightClick(cellNamed(host, "Bacteria"))).toBe(false);
+        });
+
+        it("should give the parent in the data for a group inside an expanded group", async() => {
+            const jsDom = createTestDom();
+            const element = jsDom.window.document.getElementById("visualization")!;
+
+            const roots: [DataNode, IcicleCellInfo][] = [];
+            const settings = new IcicleSettings();
+            settings.groupMaxChildren = 2;
+            settings.minCellSize = 0;
+            settings.rerootCallback = (d: DataNode, info: IcicleCellInfo) => roots.push([d, info]);
+            await createIcicle(jsDom, settings);
+
+            // A group large enough to hold a group of its own once it is expanded.
+            const outer = cellsOf(element).find(g => data(g).kind === "other" && data(g).node.children.length >= 4)!;
+            dispatch(jsDom, outer, "click");
+            await waitForPromises(200);
+            const parent = roots[roots.length - 1][1].parent!;
+
+            const expanded = roots[roots.length - 1][0];
+            const inner = cellsOf(element).find(g => data(g).kind === "other" && data(g).node !== expanded)!;
+            dispatch(jsDom, inner, "click");
+            await waitForPromises(200);
+
+            const info = roots[roots.length - 1][1];
+            expect(info.kind).toEqual("other");
+            expect(info.parent).toBe(parent);
+            expect(info.parent!.id).not.toEqual(-1);
+        });
+
         it("should not expand a group when that is turned off", async() => {
             const jsDom = createTestDom();
             const element = jsDom.window.document.getElementById("visualization")!;
@@ -380,7 +503,8 @@ describe("Icicle", () => {
             const last = shown[shown.length - 1];
             expect(last.visible).toHaveLength(3);
             expect(last.all.length).toBeGreaterThan(3);
-            const widths = Array.from(element.querySelectorAll("g.header rect")).map(r => Number(r.getAttribute("width")));
+            const widths = Array.from(element.querySelectorAll("g.header rect"))
+                .map(r => Number(r.getAttribute("width")));
             expect(widths).toHaveLength(3);
             widths.forEach(w => expect(w + settings.cellGap).toBeGreaterThanOrEqual(120 - 1e-6));
 
@@ -404,7 +528,8 @@ describe("Icicle", () => {
             settings.enableLabelWidths = true;
             await createIcicle(jsDom, settings);
 
-            const widths = Array.from(element.querySelectorAll("g.header rect")).map(r => Number(r.getAttribute("width")));
+            const widths = Array.from(element.querySelectorAll("g.header rect"))
+                .map(r => Number(r.getAttribute("width")));
             expect(widths.length).toBeGreaterThan(2);
             widths.forEach(w => expect(w + settings.cellGap).toBeGreaterThanOrEqual(90 - 1e-6));
             expect(new Set(widths.map(Math.round)).size).toBeGreaterThan(1);
@@ -450,7 +575,7 @@ describe("Icicle", () => {
             expect(element.children.length).toEqual(0);
         });
 
-        it("should lay out a new width once per frame and keep the root, also after the element was detached", async() => {
+        it("should lay out a new width once per frame and keep the root, also after a detach", async() => {
             const fake = fakeResizeObservers();
             try {
                 const jsDom = createTestDom();

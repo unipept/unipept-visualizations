@@ -70,7 +70,9 @@ export default class IcicleSettings extends Settings {
 
     /**
      * Should the icicle follow the size of the element it renders in? A change is laid out once per animation frame,
-     * without animation, keeping the current root. Without `ResizeObserver` the icicle keeps its size.
+     * without animation, keeping the current root. Without `ResizeObserver` the icicle keeps its size. The drawing
+     * never makes the element wider, so the element can shrink inside a flex or grid layout; to grow, the element
+     * needs a width that does not come from its content (not `width: fit-content`).
      */
     autoResize: IcicleAutoResize = "off";
 
@@ -87,8 +89,10 @@ export default class IcicleSettings extends Settings {
     minLevelSize: number = 0;
 
     /**
-     * Returns the level (column or row) of a node; by default its depth. A node with a negative level gets no cell and
-     * its children take its place. A node whose children skip levels covers the skipped levels.
+     * Returns the level (column or row) of a node; by default its depth. The value is rounded; a node with a negative
+     * level or NaN gets no cell and its children take its place. A node whose children skip levels covers the skipped
+     * levels. Unlike the other functions, it gets the d3 hierarchy node (with `depth` and `parent`), so that the same
+     * function works for the `getLevel` of the Treemap.
      */
     getLevel: (x: HierarchyNode<DataNode>) => number = (x: HierarchyNode<DataNode>) => x.depth;
 

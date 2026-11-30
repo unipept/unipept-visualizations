@@ -1,29 +1,32 @@
 import DataNode, { DataNodeLike } from "./../../DataNode";
 
 export default class IciclePreprocessor {
-    private static idCounter: number = 0;
-
     /**
-     * Converts the given node-like structure into DataNode objects. Missing ids, names and extra objects are filled in.
+     * Converts the given node-like structure into DataNode objects, without changing it. Ids are kept as given, 0
+     * included; a node without an id gets one above the largest id in the data, so that it collides with none. Missing
+     * names and extra objects are filled in.
      *
      * @param node The root of the node-like structure.
      */
     public preprocessData(node: DataNodeLike): DataNode {
-        const children: DataNode[] = [];
+        let next = this.largestId(node) + 1;
 
-        if (node.children) {
-            for (const child of node.children) {
-                children.push(this.preprocessData(child));
-            }
-        }
+        const convert = (n: DataNodeLike): DataNode => new DataNode(
+            n.id ?? next++,
+            n.name || "",
+            (n.children ?? []).map(convert),
+            n.count,
+            n.selfCount,
+            n.extra || {}
+        );
 
-        return new DataNode(
-            node.id || ++IciclePreprocessor.idCounter,
-            node.name || "",
-            children,
-            node.count,
-            node.selfCount,
-            node.extra || {}
+        return convert(node);
+    }
+
+    private largestId(node: DataNodeLike): number {
+        return (node.children ?? []).reduce(
+            (max: number, child: DataNodeLike) => Math.max(max, this.largestId(child)),
+            Number.isFinite(node.id) ? node.id! : 0
         );
     }
 }

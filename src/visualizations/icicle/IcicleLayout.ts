@@ -106,16 +106,33 @@ export interface IciclePlacement {
 /**
  * Computes which cells an icicle draws for a given root, and where.
  *
- * The visible children of a node divide its extent in proportion to their counts, in sort order, followed by the
- * group of small children. The visible children of a node are its nearest descendants that get a cell: a node without
- * a level is looked through, and its children count as children of the node. They are sorted, grouped and sized as one
- * list, so that under every cell the order and the group are those of the cells that are drawn. The part of a count that is in no child takes no room. A group starts at the first level of the
- * children of its parent and covers every level up to the last level of the view.
+ * The visible children of a node divide its whole extent in proportion to their counts, in sort order, followed by
+ * the group of small children. The part of a count that is in no child takes no room, so a cell shows its share among
+ * its siblings, not its count against the whole chart. The visible children of a node are its nearest descendants that
+ * get a cell: a node without a level is looked through, and its children count as children of the node. They are
+ * sorted, grouped and sized as one list, so that under every cell the order and the group are those of the cells that
+ * are drawn. A group starts at the first level of the children of its parent and covers every level up to the last
+ * level of the view.
  */
 export default class IcicleLayout {
     private readonly groups: WeakMap<DataNode, IcicleGroup> = new WeakMap();
 
+    /**
+     * A key per node, independent of its id: ids can repeat in the data.
+     */
+    private readonly keys: WeakMap<DataNode, string> = new WeakMap();
+    private nextKey: number = 0;
+
     constructor(private readonly options: IcicleLayoutOptions) {}
+
+    private keyOf(node: DataNode): string {
+        let key = this.keys.get(node);
+        if (key === undefined) {
+            key = `n${this.nextKey++}`;
+            this.keys.set(node, key);
+        }
+        return key;
+    }
 
     /**
      * The group a node was made for by this layout, if any.
@@ -154,7 +171,7 @@ export default class IcicleLayout {
 
             if (level !== null) {
                 cell = {
-                    key: group ? group.key : String(node.id),
+                    key: group ? group.key : this.keyOf(node),
                     kind: group ? "other" : "node",
                     node,
                     parent,
@@ -190,7 +207,7 @@ export default class IcicleLayout {
                 if (level !== null) {
                     const groupNode = new DataNode(-1, this.options.otherLabel, division.grouped, count, 0, {});
                     this.groups.set(groupNode, {
-                        key: `${this.groups.get(node)?.key ?? node.id}/other`,
+                        key: `${this.groups.get(node)?.key ?? this.keyOf(node)}/other`,
                         level,
                         parent: node,
                         members: division.grouped
@@ -307,10 +324,11 @@ export default class IcicleLayout {
         const min = minNodeExtent > 0 ? Math.max(minNodeExtent, minExtent) : 0;
         if (min === 0) {
             // The first child always keeps its cell, so that expanding a group always shows more than the group.
-            const tiny = named.slice(1).filter(n => n.count * unit < minExtent);
-            if (tiny.length > 0 && grouped.length + tiny.length >= 2) {
-                grouped = children.filter(n => grouped.includes(n) || tiny.includes(n));
-                named = named.filter(n => !tiny.includes(n));
+            const tiny = new Set(named.slice(1).filter(n => n.count * unit < minExtent));
+            if (tiny.size > 0 && grouped.length + tiny.size >= 2) {
+                const inGroup = new Set(grouped);
+                grouped = children.filter(n => inGroup.has(n) || tiny.has(n));
+                named = named.filter(n => !tiny.has(n));
             }
             return proportional(named, grouped);
         }
@@ -319,35 +337,43 @@ export default class IcicleLayout {
             return proportional(named, grouped);
         }
 
-        // The named children are sorted, so the ones below the minimum come last, followed by the grouped children.
-        const firstSmall = named.findIndex(n => n.count * unit < min - 1e-12);
-        const small = named.slice(firstSmall);
-        const after: number[] = new Array(small.length + 1).fill(0);
-        for (let j = small.length - 1; j >= 0; j--) {
-            after[j] = after[j + 1] + small[j].count * unit;
-        }
-        const cost: number[] = [0];
-        small.forEach((n: DataNode, j: number) => cost.push(cost[j] + min - n.count * unit));
+        // Which children are below the minimum is decided by size, whatever the order they are drawn in. They are
+        // enlarged largest first; the first child in drawing order never joins the group (when it is not enlarged, it
+        // stays to scale), and named children at or above the minimum always stay to scale.
+        const first = named[0];
+        const candidates = named.filter(n => n.count * unit < min - 1e-12)
+            .map((n, i) => ({ n, i }))
+            .sort((a, b) => b.n.count - a.n.count || a.i - b.i)
+            .map(c => c.n);
+        const firstAt = candidates.indexOf(first);
 
-        for (let j = small.length; j >= 0; j--) {
-            // The first child never joins the group: when it is not enlarged, it stays to scale.
-            const keepsScale = firstSmall === 0 && j === 0 ? 1 : 0;
-            const others = small.slice(j + keepsScale);
-            const toGroup = grouped.length > 0 || others.length > 1;
-            const groupSize = scaled(grouped) + (toGroup ? after[j + keepsScale] : 0);
-            const hasGroup = grouped.length > 0 || (toGroup && others.length > 0);
+        // cost[j]: what enlarging the first j candidates takes. after[j]: the extent of the other candidates that can
+        // join the group (all but the first child).
+        const cost: number[] = [0];
+        candidates.forEach((n, j) => cost.push(cost[j] + min - n.count * unit));
+        const after: number[] = new Array(candidates.length + 1).fill(0);
+        for (let j = candidates.length - 1; j >= 0; j--) {
+            after[j] = after[j + 1] + (j === firstAt ? 0 : candidates[j].count * unit);
+        }
+
+        for (let j = candidates.length; j >= 0; j--) {
+            const othersCount = candidates.length - j - (firstAt >= j ? 1 : 0);
+            const toGroup = grouped.length > 0 || othersCount > 1;
+            const groupSize = scaled(grouped) + (toGroup ? after[j] : 0);
+            const hasGroup = grouped.length > 0 || (toGroup && othersCount > 0);
             const fromGroup = hasGroup ? Math.max(0, groupSize - min) : 0;
 
             if (cost[j] <= fromGroup + 1e-12) {
-                const kept = named.slice(0, firstSmall + keepsScale);
-                const enlarged = small.slice(0, j);
-                const stays = toGroup ? [] : others;
+                const enlarged = new Set(candidates.slice(0, j));
+                // Without a group, the candidates that are not enlarged stay to scale.
+                const moved = toGroup ? new Set(candidates.slice(j).filter(n => n !== first)) : new Set<DataNode>();
+                const keep = named.filter(n => !moved.has(n));
+                const inGroup = new Set(grouped);
                 return {
                     unit,
-                    named: kept.concat(enlarged, stays),
-                    sizes: kept.map(n => n.count * unit)
-                        .concat(enlarged.map(() => min), stays.map(n => n.count * unit)),
-                    grouped: toGroup ? others.concat(grouped) : grouped,
+                    named: keep,
+                    sizes: keep.map(n => enlarged.has(n) ? min : n.count * unit),
+                    grouped: toGroup ? children.filter(n => moved.has(n) || inGroup.has(n)) : grouped,
                     groupSize: groupSize - cost[j]
                 };
             }
