@@ -4,7 +4,7 @@
 [![CI](https://github.com/unipept/unipept-visualizations/actions/workflows/ci.yml/badge.svg)](https://github.com/unipept/unipept-visualizations/actions/workflows/ci.yml)
 [![license](https://img.shields.io/npm/l/unipept-visualizations)](LICENSE.md)
 
-Stand-alone, reusable versions of the visualizations built for [Unipept](https://unipept.ugent.be): a treeview, a treemap, a sunburst, a heatmap and a barplot. Written in TypeScript on top of [D3](https://d3js.org) 7 and aimed at rendering large datasets quickly — SVG and plain DOM where that is fast enough, an HTML canvas where it is not.
+Stand-alone, reusable versions of the visualizations built for [Unipept](https://unipept.ugent.be): a treeview, a treemap, a sunburst, an icicle, a heatmap and a barplot. Written in TypeScript on top of [D3](https://d3js.org) 7 and aimed at rendering large datasets quickly — SVG and plain DOM where that is fast enough, an HTML canvas where it is not.
 
 **[Try them in your browser →](https://unipept.github.io/unipept-visualizations/)**
 
@@ -12,6 +12,8 @@ Stand-alone, reusable versions of the visualizations built for [Unipept](https:/
 | --- | --- |
 | ![treeview](examples/treeview-taxonomy.png) | ![sunburst](examples/sunburst-taxonomy.png) |
 | ![treemap](examples/treemap-taxonomy.png) | ![barplot](examples/barplot-taxonomy.png) |
+
+![icicle](examples/icicle-taxonomy.png)
 
 ![heatmap](examples/heatmap.png)
 
@@ -37,7 +39,7 @@ new Treeview(document.getElementById("example"), data, {
 });
 ```
 
-`Treeview`, `Treemap` and `Sunburst` all take the same hierarchical data — a tree of nodes carrying at least a `count` and a `selfCount`, with `id`, `name` and `children` filled in for you when they are missing:
+`Treeview`, `Treemap`, `Sunburst` and `Icicle` all take the same hierarchical data — a tree of nodes carrying at least a `count` and a `selfCount`, with `id`, `name` and `children` filled in for you when they are missing:
 
 ```js
 const data = {
@@ -50,6 +52,31 @@ const data = {
         { id: 2, name: "Bacteria", count: 5, selfCount: 5 },
     ],
 };
+```
+
+`Icicle` draws each level of the tree as a column and each node as a cell as tall as its count. By default the level of a node is its depth; `getLevel` and `levelNames` turn the columns into, for example, taxonomic ranks. Children that take less than `groupMinShare` of their parent, or that come after `groupMaxChildren` siblings, are merged into one "other" cell, which opens into a view of its own when clicked. The children of a cell fill it: the part of a count that is in no child takes no room and is given in the tooltip (`enableSelfCells` draws it as a cell instead). Ranks a lineage skips are filled in the colour of the parent. A click (or Enter on a focused cell) zooms in; a click on the first column, Escape or `reset()` zooms back out:
+
+```js
+import { Icicle } from "unipept-visualizations";
+
+const ranks = ["superkingdom", "kingdom", "phylum", "class", "order", "family", "genus", "species"];
+
+new Icicle(document.getElementById("example"), data, {
+    width: 960,
+    height: 400,
+    levelNames: ranks,
+    getLevel: node => ranks.indexOf(node.data.extra.rank),
+    groupMinShare: 0.02,
+    rerootCallback: node => console.log("zoomed into", node.name),
+});
+```
+
+An icicle can follow the size of the element it renders in: with `autoResize: "width"` its width follows the element (which then needs a width of its own, such as a block element), with `"size"` its height does too. `minLevelSize` sets the least width of a column; when not every level fits, the icicle shows the first levels from the root and marks the cells that have more levels below, which come into view by zooming in. `destroy()` stops following the element and removes the icicle:
+
+```js
+const icicle = new Icicle(element, data, { autoResize: "width", height: 400, minLevelSize: 120 });
+// ...
+icicle.destroy();
 ```
 
 `Barplot` takes an array of bars, each with a label and its items:
@@ -83,7 +110,7 @@ Without a bundler, import the package from a CDN as an ES module:
 
 ## Documentation
 
-The settings for each visualization are documented on the [wiki](https://github.com/unipept/unipept-visualizations/wiki). The [`examples/`](examples) directory has a working page per visualization, and those are what the [live examples](https://unipept.github.io/unipept-visualizations/) are built from.
+The settings for each visualization are documented on the [wiki](https://github.com/unipept/unipept-visualizations/wiki). The wiki has no page for the icicle yet: its settings are documented in [`IcicleSettings.ts`](src/visualizations/icicle/IcicleSettings.ts). The [`examples/`](examples) directory has a working page per visualization, and those are what the [live examples](https://unipept.github.io/unipept-visualizations/) are built from.
 
 ## Development
 
