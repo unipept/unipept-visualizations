@@ -106,19 +106,21 @@ export default class Tooltip {
 
         // A popover that is not open is not rendered, so it has to be open before its size can be measured. Both
         // happen before the next paint, so the tooltip is never seen in its old position.
-        if (!this.visible) {
+        const wasVisible = this.visible;
+
+        if (!wasVisible) {
             this.visible = true;
             this.setVisibility(element, true);
         }
 
-        this.moveTo(element, event);
+        this.moveTo(element, event, wasVisible);
     }
 
     /**
      * Moves the tooltip to the mouse cursor.
      */
     public move(event: MouseEvent): void {
-        this.moveTo(this.ensureElement(), event);
+        this.moveTo(this.ensureElement(), event, this.visible);
     }
 
     /**
@@ -164,18 +166,33 @@ export default class Tooltip {
      * The viewport is the reference: the area that a fixed element and the client coordinates of a mouse event are
      * both expressed in, without scroll bars, also when an element is shown fullscreen.
      */
-    private moveTo(element: HTMLElement, event: MouseEvent): void {
+    private moveTo(element: HTMLElement, event: MouseEvent, animate: boolean): void {
+        const style = element.style;
+        const view = element.ownerDocument.defaultView!;
+
+        // Where the tooltip is now, which is part of the way along when the application gives it a transition.
+        const computed = view.getComputedStyle(element);
+        const from = { left: computed.left, top: computed.top };
+
+        // Transitions are switched off while the tooltip is measured, as they would otherwise report a position part of
+        // the way along. Inline and important, so that it also wins over an important rule of the application.
+        const transition = style.getPropertyValue("transition-property");
+        const transitionPriority = style.getPropertyPriority("transition-property");
+        style.setProperty("transition-property", "none", "important");
+
         // Measured at the origin, where the full width of the viewport is available to it: closer to the right edge,
         // the browser would make the tooltip narrower and wrap its content instead of letting it overflow.
-        element.style.left = "0px";
-        element.style.top = "0px";
+        style.left = "0px";
+        style.top = "0px";
 
         const box = element.getBoundingClientRect();
 
         // The tooltip is positioned against the viewport, except when it is not in the top layer and an ancestor has a
-        // transform. A second position shows where the box it is positioned against starts, and how it is scaled.
-        element.style.left = `${probeDistance}px`;
-        element.style.top = `${probeDistance}px`;
+        // transform. A second position shows where the box it is positioned against starts, and how it is scaled. The
+        // scale stays 1 when the probe does not move right and down, which is the case for a mirrored or rotated
+        // ancestor.
+        style.left = `${probeDistance}px`;
+        style.top = `${probeDistance}px`;
 
         const probe = element.getBoundingClientRect();
         const scaleX = probe.left > box.left ? (probe.left - box.left) / probeDistance : 1;
@@ -184,9 +201,24 @@ export default class Tooltip {
         const viewport = element.ownerDocument.documentElement;
         const x = Tooltip.place(event.clientX, box.width, viewport.clientWidth);
         const y = Tooltip.place(event.clientY, box.height, viewport.clientHeight);
+        const left = `${(x - box.left) / scaleX}px`;
+        const top = `${(y - box.top) / scaleY}px`;
 
-        element.style.left = `${(x - box.left) / scaleX}px`;
-        element.style.top = `${(y - box.top) / scaleY}px`;
+        // A transition of the application starts from where the tooltip was, unless the tooltip only now appears. The
+        // styles are computed once more before the transitions are switched back on, so that none starts from the
+        // positions used for measuring.
+        style.left = animate ? from.left : left;
+        style.top = animate ? from.top : top;
+        view.getComputedStyle(element).getPropertyValue("left");
+
+        if (transition) {
+            style.setProperty("transition-property", transition, transitionPriority);
+        } else {
+            style.removeProperty("transition-property");
+        }
+
+        style.left = left;
+        style.top = top;
     }
 
     /**

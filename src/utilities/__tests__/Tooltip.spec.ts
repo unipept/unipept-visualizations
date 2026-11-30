@@ -214,7 +214,7 @@ describe("Tooltip", () => {
             expect(position(dom)).toEqual({ left: "46px", top: "46px" });
         });
 
-        it("should start a tooltip that is larger than the viewport at the edge of the viewport", () => {
+        it("should start a tooltip that is larger than the viewport at the margin and let it overflow on the far side", () => {
             const dom = createTestDom();
             layout(dom, { width: 300, height: 200 }, { width: 400, height: 300 });
 
@@ -236,6 +236,23 @@ describe("Tooltip", () => {
             tooltip.move(mouseEvent(200, 150));
 
             expect(position(dom)).toEqual({ left: "210px", top: "160px" });
+        });
+
+        it("should leave a transition set on the element itself as it was", () => {
+            const dom = createTestDom();
+            layout(dom, { width: 800, height: 600 }, { width: 100, height: 40 });
+            const tooltip = Tooltip.create(reference(dom));
+
+            tooltip.show(mouseEvent(100, 50), "<div>Bacteria</div>");
+            const element = tooltipElements(dom)[0] as HTMLElement;
+            expect(element.getAttribute("style")).not.toContain("transition");
+
+            element.style.setProperty("transition-property", "left", "important");
+            tooltip.move(mouseEvent(750, 580));
+
+            expect(element.style.getPropertyValue("transition-property")).toEqual("left");
+            expect(element.style.getPropertyPriority("transition-property")).toEqual("important");
+            expect(position(dom)).toEqual({ left: "640px", top: "530px" });
         });
 
         it("should place the tooltip in client coordinates when it is positioned against a moved box", () => {

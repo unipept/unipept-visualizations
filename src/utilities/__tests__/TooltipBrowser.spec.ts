@@ -24,9 +24,11 @@ describe("Tooltip in a browser", () => {
     let source: string;
 
     beforeAll(async() => {
-        source = ts.transpileModule(readFileSync(resolve(__dirname, "../Tooltip.ts"), "utf8"), {
-            compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 }
-        }).outputText.replace("export default class Tooltip", "window.Tooltip = class Tooltip");
+        // Loaded into the page as a single CommonJS module, which only works as long as Tooltip.ts has no imports.
+        const module = ts.transpileModule(readFileSync(resolve(__dirname, "../Tooltip.ts"), "utf8"), {
+            compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
+        }).outputText;
+        source = `(function(exports) { ${module} })(window.TooltipModule = {}); window.Tooltip = TooltipModule.default;`;
         browser = await puppeteer.launch();
     });
 
@@ -34,11 +36,11 @@ describe("Tooltip in a browser", () => {
         await browser.close();
     });
 
-    async function open(body: string, popover: boolean = true): Promise<Page> {
+    async function open(body: string, popover: boolean = true, style: string = ""): Promise<Page> {
         const page = await browser.newPage();
         await page.setViewport(viewport);
         await page.setContent(`<!DOCTYPE html>
-            <style>body { margin: 0; } .tip { padding: 6px; border: 1px solid black; background: white; }</style>
+            <style>body { margin: 0; } .tip { padding: 6px; border: 1px solid black; background: white; } ${style}</style>
             ${body}`);
         if (!popover) {
             await page.evaluate(() => delete (HTMLElement.prototype as Partial<HTMLElement>).popover);
@@ -98,5 +100,96 @@ describe("Tooltip in a browser", () => {
         expect(corner.bottom).toBeCloseTo(viewport.height - 20);
 
         await page.close();
+    });
+
+    describe("with a transition on the tooltip", () => {
+        interface Step {
+            x: number;
+            y: number;
+            // Shows this content instead of only moving the tooltip.
+            content?: string;
+        }
+
+        const steps: Step[] = [
+            { x: 20, y: 20, content },
+            { x: 380, y: 280 },
+            { x: 200, y: 150 },
+            { x: 390, y: 20, content: "<div>Bacteria</div><div>Proteobacteria</div><div>Gammaproteobacteria</div>" },
+            { x: 30, y: 290 },
+            { x: 385, y: 285 }
+        ];
+
+        /**
+         * Takes the given step and returns the box of the tooltip once every transition on it has finished.
+         */
+        async function settle(page: Page, step: Step): Promise<Box> {
+            return page.evaluate(async(step: Step) => {
+                const tooltip = (window as any).Tooltip.create(document.body);
+                const event = new MouseEvent("mousemove", { clientX: step.x, clientY: step.y });
+                if (step.content) {
+                    tooltip.show(event, step.content);
+                } else {
+                    tooltip.move(event);
+                }
+                const element = document.querySelector<HTMLElement>(".tip[data-unipept-tooltip]")!;
+                await Promise.all(element.getAnimations().map((animation: Animation) => animation.finished));
+                const box = element.getBoundingClientRect();
+                return {
+                    left: box.left, top: box.top, right: box.right, bottom: box.bottom, width: box.width, height: box.height
+                };
+            }, step);
+        }
+
+        async function boxes(page: Page): Promise<Box[]> {
+            const result: Box[] = [];
+            for (const step of steps) {
+                result.push(await settle(page, step));
+            }
+            return result;
+        }
+
+        for (const transition of ["all .2s", "left .2s, top .2s", "all .2s !important"]) {
+            it(`should end up where it would without "transition: ${transition}"`, async() => {
+                const plain = await open("");
+                const expected = await boxes(plain);
+                await plain.close();
+
+                const page = await open("", true, `.tip { transition: ${transition}; }`);
+                const actual = await boxes(page);
+
+                for (const [index, box] of actual.entries()) {
+                    expect(box.left).toBeCloseTo(expected[index].left, 1);
+                    expect(box.top).toBeCloseTo(expected[index].top, 1);
+                    expect(box.width).toBeCloseTo(expected[index].width, 1);
+                    expect(box.height).toBeCloseTo(expected[index].height, 1);
+                }
+
+                const inline = await page.evaluate(
+                    () => document.querySelector<HTMLElement>(".tip[data-unipept-tooltip]")!.getAttribute("style")
+                );
+                expect(inline).not.toContain("transition");
+
+                await page.close();
+            });
+
+            it(`should still ease the movement with "transition: ${transition}"`, async() => {
+                const page = await open("", true, `.tip { transition: ${transition}; }`);
+                const start = await settle(page, steps[0]);
+
+                const halfway = await page.evaluate(async() => {
+                    (window as any).Tooltip.create(document.body).move(
+                        new MouseEvent("mousemove", { clientX: 380, clientY: 280 })
+                    );
+                    await new Promise((resolve) => setTimeout(resolve, 80));
+                    return document.querySelector(".tip[data-unipept-tooltip]")!.getBoundingClientRect().left;
+                });
+                const end = await settle(page, { x: 380, y: 280 });
+
+                expect(halfway).toBeGreaterThan(start.left + 1);
+                expect(halfway).toBeLessThan(end.left - 1);
+
+                await page.close();
+            });
+        }
     });
 });
