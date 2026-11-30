@@ -2,6 +2,8 @@
 
 Every example below is deployed from `main` and can be viewed without checking
 anything out: **<https://unipept.github.io/unipept-visualizations/>**.
+The examples of the `develop` branch are at
+<https://unipept.github.io/unipept-visualizations/develop/>.
 
 To run them against your own working copy instead: each page is a standalone
 HTML file that imports the library from `../dist/unipept-visualizations.js`.
