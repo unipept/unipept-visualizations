@@ -24,17 +24,15 @@
 
 <main class="wrap example">
   <h1>Icicle of a taxonomic tree</h1>
-  <p class="lede">The taxonomy as columns of cells, one column per rank, each cell as tall as its share of the hits. A
-    chain of single children reads as a row of full-height cells, and the first split is where the cells
-    divide. <code>getLevel</code> returns the index of the node's rank in <code>levelNames</code>, so the
-    columns are ranks rather than depths. Nodes with a rank outside that list (the root, a suborder, a
-    subfamily) get no cell, and their children are drawn in their place; a cell whose children skip a rank
-    covers the skipped column, and a child that starts later than its siblings is joined to its parent by a band in
-    the colour of the parent. Hits that are in no child take no room, so the children of a cell always fill it;
-    the tooltip of the cell gives that count. Click a cell to zoom into it, and click the first column or press
-    Escape to go back up.</p>
+  <p class="lede">The taxonomy as columns of cells, one column per rank, each cell as tall as its share of the hits.
+    <code>getLevel</code> places a node in the column of its rank; nodes with another rank get no cell, and a band in
+    the colour of the parent fills the ranks a lineage skips. At most six children per parent keep a cell of their
+    own and the rest share one <code>other</code> cell, which opens on a click; <code>minNodeSize</code> keeps every
+    named cell tall enough for its name. The icicle follows the width of the page (<code>autoResize</code>) and shows
+    as many ranks as fit at <code>minLevelSize</code>: on a narrow screen, zoom into a cell marked with a chevron to
+    see the ranks below it. Click the first column or press Escape to go back up.</p>
 
-  <figure class="stage"><div id="d3Icicle"></div></figure>
+  <figure class="stage"><div id="d3Icicle" class="fills-stage"></div></figure>
 
 <script type="module" data-source>
     import { Icicle } from "../dist/unipept-visualizations.js";
@@ -46,10 +44,14 @@
             document.getElementById("d3Icicle"),
             data,
             {
-                width: 900,
                 height: 560,
-                levelNames: ranks,
-                getLevel: d => ranks.indexOf(d.data.extra.rank)
+                autoResize: "width",
+                levelNames: ranks.map(rank => rank.toUpperCase()),
+                getLevel: d => ranks.indexOf(d.data.extra.rank),
+                groupMaxChildren: 6,
+                minNodeSize: 18,
+                minLevelSize: 110,
+                enableLabelWidths: true
             }
         );
     });
