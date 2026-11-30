@@ -45,16 +45,18 @@ jobs:
         # main is the root of the site and develop is at /develop/.
         run: |
           assemble() {
-            (cd "$1" && npm ci && npm run build)
-            mkdir -p "$2"
-            cp -r "$1/examples" "$2/examples"
-            cp -r "$1/dist" "$2/dist"
-            sed 's|<head>|<head><base href="examples/">|' "$1/examples/index.html" > "$2/index.html"
-            grep -q '<base href="examples/">' "$2/index.html"
+            (cd "$1" && npm ci && npm run build) &&
+              mkdir -p "$2" &&
+              cp -r "$1/examples" "$2/examples" &&
+              cp -r "$1/dist" "$2/dist" &&
+              sed 's|<head>|<head><base href="examples/">|' "$1/examples/index.html" > "$2/index.html" &&
+              grep -q '<base href="examples/">' "$2/index.html"
           }
           assemble main _site
-          if [ -d develop ]; then
-            assemble develop _site/develop
+          # A failure on develop does not stop the deployment of main.
+          if [ -d develop ] && ! assemble develop _site/develop; then
+            rm -rf _site/develop
+            echo "::warning::The build of develop failed. The site is deployed without /develop/."
           fi
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v5
