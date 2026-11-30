@@ -126,7 +126,8 @@ export default class Icicle {
 
     /**
      * Change the root of the visualization to the node with a given ID. If no node was found, nothing happens. A group
-     * of merged children has no ID of its own and cannot be the target.
+     * of merged children has no ID of its own and cannot be the target. A node without a level has no cell: the view
+     * then shows its visible descendants, and zooming out goes to the nearest ancestor with a cell.
      *
      * @param nodeId ID of the node that should now become the new root of the tree.
      * @param triggerCallback Should the `rerootCallback` be triggered for this node?
@@ -435,13 +436,22 @@ export default class Icicle {
             return view.levels.map(() => 1);
         }
 
+        // Only labels that are drawn count, each as wide as it is drawn. A cell that covers more than one shown level
+        // has the room of all of them for its label, so it does not size any single column.
         const widest: Map<number, number> = new Map(view.levels.map(level => [level, 4 * s.fontSize]));
         for (const cell of view.cells) {
-            if (cell.kind !== "bridge" && (cell.to - cell.from) * countLength >= s.fontSize + 2) {
-                const label = s.getLabel(cell.node, this.infoFor(cell.node, cell));
-                const width = this.textWidth(label, s.fontSize) + 2 * s.labelPadding;
-                widest.set(cell.startLevel, Math.min(20 * s.fontSize, Math.max(widest.get(cell.startLevel)!, width)));
+            const height = this.insetLength((cell.to - cell.from) * countLength);
+            const spans = view.levels.filter(l => l >= cell.startLevel && l <= cell.endLevel).length;
+            if (cell.kind === "bridge" || spans > 1 || !this.showsLabel(height)) {
+                continue;
             }
+            const info = this.infoFor(cell.node, cell);
+            let width = this.textWidth(s.getLabel(cell.node, info), s.fontSize);
+            if (this.showsSecondaryLabel(height)) {
+                width = Math.max(width, this.textWidth(s.getSecondaryLabel(cell.node, info), this.secondaryFontSize));
+            }
+            width += 2 * s.labelPadding + this.markRoom(cell, height) + s.cellGap;
+            widest.set(cell.startLevel, Math.min(20 * s.fontSize, Math.max(widest.get(cell.startLevel)!, width)));
         }
         return view.levels.map(level => widest.get(level)!);
     }
@@ -799,12 +809,40 @@ export default class Icicle {
     }
 
     /**
+     * Does a cell with this drawn height (along the count axis, after the gap) show its label?
+     */
+    private showsLabel(height: number): boolean {
+        return height >= this.settings.fontSize + 2;
+    }
+
+    private showsSecondaryLabel(height: number): boolean {
+        return height >= this.settings.fontSize + this.secondaryFontSize + 2 + 2 * this.settings.labelPadding;
+    }
+
+    /**
+     * The length of a cell along one axis once the gap is taken off (see `inset`).
+     */
+    private insetLength(length: number): number {
+        return Math.max(0, length - 2 * Math.min(this.settings.cellGap / 2, Math.max(0, length) / 4));
+    }
+
+    /**
+     * The room the zigzag and the chevron take from the label line in the horizontal orientation.
+     */
+    private markRoom(cell: IcicleCell, height: number): number {
+        if (!this.horizontal() || height < 10) {
+            return 0;
+        }
+        return (cell.kind === "other" && cell.scale < 1 - 1e-9 ? 20 : 0) + (cell.hiddenLevels ? 8 : 0);
+    }
+
+    /**
      * The two label lines of a cell and where they go, in its drawn rectangle.
      */
     private labelsFor(cell: IcicleCell, rect: Rect, info: IcicleCellInfo, marks: number) {
         const s = this.settings;
         const lines = { name: "", secondary: "", x: rect.x + s.labelPadding, nameY: 0, secondaryY: 0 };
-        if (cell.kind === "bridge" || rect.height < s.fontSize + 2) {
+        if (cell.kind === "bridge" || !this.showsLabel(rect.height)) {
             return lines;
         }
 
@@ -812,7 +850,7 @@ export default class Icicle {
         lines.name = this.fitText(s.getLabel(cell.node, info), room, s.fontSize);
         lines.nameY = rect.y + Math.min(s.labelPadding, (rect.height - s.fontSize) / 2) + s.fontSize * 0.8;
 
-        if (lines.name && rect.height >= s.fontSize + this.secondaryFontSize + 2 + 2 * s.labelPadding) {
+        if (lines.name && this.showsSecondaryLabel(rect.height)) {
             lines.secondary = this.fitText(s.getSecondaryLabel(cell.node, info), room, this.secondaryFontSize);
             lines.secondaryY = lines.nameY + 2 + this.secondaryFontSize;
         }
@@ -1007,7 +1045,11 @@ export default class Icicle {
      * Makes the parent of the current root the root, if it has one.
      */
     private zoomOut() {
-        const parent = this.infoFor(this.currentRoot).parent;
+        // A node without a level has no cell to come back to: go on to the nearest ancestor that has one.
+        let parent = this.infoFor(this.currentRoot).parent;
+        while (parent && parent !== this.root && this.records.get(parent)?.level === null) {
+            parent = this.records.get(parent)!.parent;
+        }
         if (parent) {
             this.render(parent);
         }

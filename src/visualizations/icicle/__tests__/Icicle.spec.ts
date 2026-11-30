@@ -115,6 +115,34 @@ describe("Icicle", () => {
             expect(Array.from(element.querySelectorAll("g.header text")).map(h => h.textContent)).toContain("PHYLUM");
         });
 
+        it("should size a column after labels that are drawn only", async() => {
+            const jsDom = createTestDom();
+            const element = jsDom.window.document.getElementById("visualization")!;
+            const settings = new IcicleSettings();
+            settings.width = 800;
+            settings.height = 500;
+            settings.animationDuration = 0;
+            settings.cellGap = 2;
+            settings.enableLabelWidths = true;
+
+            // 286 of 10000 is 14.3 pixels before the gap and 12.3 pixels drawn: too small for its label.
+            const long = "Thermoanaerobacterales Family III. Incertae Sedis, with an even longer name";
+            const tree = {
+                name: "root", count: 10000, selfCount: 0, children: [
+                    { name: "Big", count: 9714, selfCount: 9714 },
+                    { name: long, count: 286, selfCount: 286 }
+                ]
+            };
+            new Icicle(element, tree, settings);
+            await waitForCondition(() => !!element.querySelector("g.cell rect[width]"), 2000, 100);
+            await waitForPromises(100);
+
+            expect(cellNamed(element, long).querySelector("text.label")!.textContent).toEqual("");
+            // Both columns hold only short labels, so they get the same width.
+            const width = (name: string) => Number(cellNamed(element, name).querySelector("rect")!.getAttribute("width"));
+            expect(width("Big")).toBeCloseTo(width("root"), 0);
+        });
+
         it("should keep thin cells visible and square with a wide gap and a large radius", async() => {
             const jsDom = createTestDom();
             const element = jsDom.window.document.getElementById("visualization")!;
@@ -255,6 +283,37 @@ describe("Icicle", () => {
             dispatch(jsDom, cellsOf(element).find(g => data(g).node === node)!, "click");
             await waitForPromises(200);
             expect(roots[2][0].name).toEqual("Firmicutes");
+        });
+
+        it("should look through nodes without a level, and zoom out to the nearest ancestor with a cell", async() => {
+            const jsDom = createTestDom();
+            const element = jsDom.window.document.getElementById("visualization")!;
+
+            const roots: [string, IcicleCellInfo][] = [];
+            const settings = rankSettings();
+            settings.rerootCallback = (d: DataNode, info: IcicleCellInfo) => roots.push([d.name, info]);
+            const icicle = await createIcicle(jsDom, settings);
+
+            // Under Mammalia, the orders of both superorders are sorted as one list.
+            const orders = cellsOf(element)
+                .filter(g => data(g).kind === "node" && data(g).parent?.node.name === "Mammalia")
+                .sort((a, b) => data(a).from - data(b).from)
+                .map(g => data(g).node.count);
+            expect(orders).toEqual(orders.slice().sort((a, b) => b - a));
+
+            // Euarchontoglires is a superorder: it has no cell, and the view shows its orders.
+            icicle.reroot(314146);
+            await waitForPromises(200);
+            expect(cellsOf(element).some(g => data(g).node.name === "Euarchontoglires")).toBe(false);
+            expect(cellsOf(element).some(g => data(g).node.name === "Primates")).toBe(true);
+
+            // From Primates, zooming out passes Euarchontoglires and lands on Mammalia.
+            dispatch(jsDom, cellNamed(element, "Primates"), "click");
+            await waitForPromises(200);
+            expect(roots[roots.length - 1][1].parent!.name).toEqual("Euarchontoglires");
+            dispatch(jsDom, cellNamed(element, "Primates"), "click");
+            await waitForPromises(200);
+            expect(roots[roots.length - 1][0]).toEqual("Mammalia");
         });
 
         it("should not expand a group when that is turned off", async() => {

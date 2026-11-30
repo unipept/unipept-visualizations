@@ -106,8 +106,10 @@ export interface IciclePlacement {
 /**
  * Computes which cells an icicle draws for a given root, and where.
  *
- * The children of a node divide its extent in proportion to their counts, in sort order, followed by the group of
- * small children. The part of a count that is in no child takes no room. A group starts at the first level of the
+ * The visible children of a node divide its extent in proportion to their counts, in sort order, followed by the
+ * group of small children. The visible children of a node are its nearest descendants that get a cell: a node without
+ * a level is looked through, and its children count as children of the node. They are sorted, grouped and sized as one
+ * list, so that under every cell the order and the group are those of the cells that are drawn. The part of a count that is in no child takes no room. A group starts at the first level of the
  * children of its parent and covers every level up to the last level of the view.
  */
 export default class IcicleLayout {
@@ -271,8 +273,10 @@ export default class IcicleLayout {
     }
 
     /**
-     * Decides which children of a node keep a cell of their own ("named") and which are grouped, and the extent each
-     * gets. This is the only place where group membership is decided:
+     * Decides which visible children of a node keep a cell of their own ("named") and which are grouped, and the extent
+     * each gets. This is the only place where group membership is decided. Shares are taken of the count of the node
+     * (or of the sum of its visible children, when that is larger); extents divide the extent of the node over the
+     * visible children only, so they fill it.
      *
      * - A child goes into the group when its share of the count of the node is below `groupMinShare` or when
      *   `groupMaxChildren` children come before it. No group of one node is formed, and no group of every node: then
@@ -283,7 +287,7 @@ export default class IcicleLayout {
      *   above the minimum stay to scale. Without grouping, every child stays to scale.
      */
     public divide(node: DataNode, extent: number, minExtent: number = 0, minNodeExtent: number = 0) {
-        const children = node.children.slice().sort(this.options.compare);
+        const children = this.visibleChildren(node).sort(this.options.compare);
         const unit = extent / (sum(children) || 1);
         const scaled = (nodes: DataNode[]) => sum(nodes) * unit;
         const proportional = (named: DataNode[], grouped: DataNode[]) => ({
@@ -378,18 +382,34 @@ export default class IcicleLayout {
     }
 
     /**
-     * The lowest level at which a descendant of the node gets a cell, looking through descendants without one.
+     * The nearest descendants of a node that get a cell, looking through descendants without a level. The part of the
+     * count of a looked-through node that is in none of its children belongs to no visible child.
      */
-    private firstLevelBelow(node: DataNode): number | null {
-        let result: number | null = null;
+    public visibleChildren(node: DataNode): DataNode[] {
+        const result: DataNode[] = [];
         for (const child of node.children) {
-            const group = this.groups.get(child);
-            const level = (group ? group.level : this.options.levelOf(child)) ?? this.firstLevelBelow(child);
-            if (level !== null && (result === null || level < result)) {
-                result = level;
+            if (this.levelOfNode(child) !== null) {
+                result.push(child);
+            } else {
+                result.push(...this.visibleChildren(child));
             }
         }
         return result;
+    }
+
+    private levelOfNode(node: DataNode): number | null {
+        const group = this.groups.get(node);
+        return group ? group.level : this.options.levelOf(node);
+    }
+
+    /**
+     * The lowest level at which a descendant of the node gets a cell.
+     */
+    private firstLevelBelow(node: DataNode): number | null {
+        return this.visibleChildren(node).reduce<number | null>((min, child) => {
+            const level = this.levelOfNode(child)!;
+            return min === null || level < min ? level : min;
+        }, null);
     }
 }
 

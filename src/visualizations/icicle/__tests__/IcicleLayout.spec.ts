@@ -262,6 +262,120 @@ describe("IcicleLayout", () => {
         });
     });
 
+    describe("looking through nodes without a level", () => {
+        // Like the superorders under a class: E and L get no cell, so P, S and C are the visible children of M.
+        const lineage: DataNodeLike = {
+            name: "root", count: 20, selfCount: 0, children: [
+                { name: "M", count: 20, selfCount: 1, children: [
+                    { name: "E", count: 13, selfCount: 1, children: [
+                        { name: "P", count: 11, selfCount: 11 },
+                        { name: "S", count: 1, selfCount: 1 }
+                    ] },
+                    { name: "L", count: 6, selfCount: 0, children: [
+                        { name: "C", count: 2, selfCount: 2 },
+                        { name: "G", count: 4, selfCount: 4 }
+                    ] }
+                ] }
+            ]
+        };
+        // G skips level 2.
+        const lineageLevels = { root: 0, M: 1, P: 2, S: 2, C: 2, G: 3 };
+
+        /**
+         * Under every cell, the named children are sorted by count and the group, if any, comes last.
+         */
+        const expectSortedPerVisibleParent = (view: IcicleView) => {
+            const parents = new Set(view.cells.map(c => c.parent));
+            for (const parent of parents) {
+                const children = view.cells
+                    .filter(c => c.parent === parent && c.kind !== "bridge" && c.node !== view.root)
+                    .sort((a, b) => a.from - b.from);
+                const named = children.filter(c => c.kind === "node");
+                named.slice(1).forEach((c, i) => expect(c.node.count).toBeLessThanOrEqual(named[i].node.count));
+                const others = children.filter(c => c.kind === "other");
+                expect(others.length).toBeLessThanOrEqual(1);
+                if (others.length === 1) {
+                    expect(children[children.length - 1]).toBe(others[0]);
+                }
+            }
+        };
+
+        it("should sort the visible children of a cell as one list", () => {
+            const { root, layout } = layoutFor(lineage, lineageLevels, { hideEmptyLevels: false });
+            const view = layout.compute(root);
+
+            const under = view.cells.filter(c => c.parent === cellNamed(view.cells, "M") && c.kind !== "bridge");
+            expect(under.map(c => c.node.name)).toEqual(["P", "G", "C", "S"]);
+            expectSortedPerVisibleParent(view);
+            // The visible children fill M; the counts that E holds itself belong to no visible child.
+            expect(under[under.length - 1].to).toBeCloseTo(cellNamed(view.cells, "M").to);
+        });
+
+        it("should group the visible children of a cell into one group that comes last", () => {
+            const { root, layout } = layoutFor(lineage, lineageLevels, {
+                hideEmptyLevels: false,
+                enableGrouping: true,
+                groupMaxChildren: 2
+            });
+            const view = layout.compute(root);
+
+            const under = view.cells.filter(c => c.parent === cellNamed(view.cells, "M") && c.kind !== "bridge");
+            expect(under.map(c => c.node.name)).toEqual(["P", "G", "other"]);
+            const group = layout.groupOf(under[2].node)!;
+            expect(group.members.map(n => n.name)).toEqual(["C", "S"]);
+            expect(group.parent.name).toEqual("M");
+            expectSortedPerVisibleParent(view);
+
+            // Expanding the group shows those visible children, sorted.
+            const expanded = layout.compute(under[2].node);
+            expect(expanded.cells.filter(c => c.kind === "node").map(c => c.node.name)).toEqual(["C", "S"]);
+            expectSortedPerVisibleParent(expanded);
+        });
+
+        it("should bridge only real skipped levels, and show the visible children of a root without a level", () => {
+            const { root, layout } = layoutFor(lineage, lineageLevels, { hideEmptyLevels: false });
+            const view = layout.compute(root);
+
+            // G starts at level 3 below M (level 1): level 2 is skipped for G and bridged; E and L are not levels.
+            const bridges = view.cells.filter(c => c.kind === "bridge");
+            expect(bridges).toHaveLength(1);
+            expect(bridges[0]).toMatchObject({ startLevel: 2, endLevel: 2, node: cellNamed(view.cells, "M").node });
+            expect(cellNamed(view.cells, "M").endLevel).toEqual(1);
+
+            const e = root.children[0].children.find(c => c.name === "E")!;
+            const zoomed = layout.compute(e);
+            expect(zoomed.rootKey).toEqual("");
+            expect(zoomed.cells.map(c => c.node.name)).toEqual(["P", "S"]);
+            expect(zoomed.cells[1].to).toBeCloseTo(1);
+        });
+
+        it("should keep the visible children of every cell of the taxonomy sorted, with the group last", () => {
+            const root = new IciclePreprocessor().preprocessData(taxonomyObject);
+            const ranks = ["superkingdom", "kingdom", "phylum", "class", "order", "family", "genus", "species"];
+            const level = (node: DataNode) => {
+                const index = ranks.indexOf(node.extra?.rank);
+                return index < 0 ? null : index;
+            };
+            for (const [minShare, maxChildren, minNode] of [[0.01, Infinity, 0], [0, 6, 0], [0.05, 6, 22 / 500]]) {
+                const layout = new IcicleLayout({
+                    levelOf: level,
+                    compare: (a: DataNode, b: DataNode) => b.count - a.count,
+                    enableGrouping: true,
+                    groupMinShare: minShare,
+                    groupMaxChildren: maxChildren,
+                    otherLabel: "other",
+                    maxLevels: undefined,
+                    hideEmptyLevels: true
+                });
+                const view = layout.compute(root, 2 / 500, minNode);
+                expectSortedPerVisibleParent(view);
+                for (const cell of view.cells.filter(c => c.node !== root && c.kind !== "bridge")) {
+                    expectSortedPerVisibleParent(layout.compute(cell.node, 2 / 500, minNode));
+                }
+            }
+        });
+    });
+
     describe("with a minimum node extent", () => {
         it("should keep every child to scale when the named children are large enough, or without grouping", () => {
             const large = flat([50, 30, 20]);
