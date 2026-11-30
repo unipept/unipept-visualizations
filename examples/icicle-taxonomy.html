@@ -27,8 +27,9 @@
   <p class="lede">The taxonomy as columns of cells, one column per rank. The children of a cell divide its height in
     proportion to their hits, so a cell shows its share among its siblings; hits that are in no child take no room and
     are given in the tooltip.
-    <code>getLevel</code> places a node in the column of its rank; nodes with another rank get no cell, and a band in
-    the colour of the parent fills the ranks a lineage skips. At most six children per parent keep a cell of their
+    <code>getLevel</code> places a node in the column of its rank; nodes with another rank get no cell. Children
+    that skip a rank, such as species without a genus, form one unit: a band in the colour of the parent that reaches
+    into the skipped column, sorted among its siblings by the hits of all its members. At most six children per parent keep a cell of their
     own and the rest share one <code>other</code> cell, which opens on a click; <code>minNodeSize</code> keeps every
     named cell tall enough for its name. The icicle follows the width of the page (<code>autoResize</code>) and shows
     as many ranks as fit at <code>minLevelSize</code>: on a narrow screen, zoom into a cell marked with a chevron to

@@ -634,6 +634,22 @@ export default class Icicle {
         };
     }
 
+    /**
+     * The drawn rectangle of a cell. A bridge reaches back over the gap to its parent, so that the parent reads as one
+     * shape that reaches into the skipped column. A bridge whose parent has no cell (below a root without a level) has
+     * nothing to join and is not drawn.
+     */
+    private drawn(cell: IcicleCell, rect: Rect): Rect {
+        const inner = this.inset(rect);
+        if (cell.kind !== "bridge") {
+            return inner;
+        }
+        const back = this.settings.cellGap / 2;
+        return this.horizontal()
+            ? { ...inner, x: rect.x - back, width: inner.width + (inner.x - rect.x) + back }
+            : { ...inner, y: rect.y - back, height: inner.height + (inner.y - rect.y) + back };
+    }
+
     private radiusOf(rect: Rect): number {
         const side = Math.min(rect.width, rect.height);
         return side < 4 ? 0 : Math.min(this.settings.cornerRadius, side / 4);
@@ -650,7 +666,7 @@ export default class Icicle {
         return {
             kind: group ? "other" : "node",
             grouped: group ? group.members : [],
-            parent: group ? this.dataParentOf(node) : record?.parent ?? null,
+            parent: group ? this.layout.dataParentOf(node) ?? null : record?.parent ?? null,
             branch: record?.branch ?? -1,
             depth: record?.depth ?? 0,
             hiddenLevels: cell?.hiddenLevels ?? false,
@@ -718,8 +734,8 @@ export default class Icicle {
             .attr("y", (d: IcicleCell) => get(d).y)
             .attr("width", (d: IcicleCell) => get(d).width)
             .attr("height", (d: IcicleCell) => get(d).height)
-            .attr("rx", (d: IcicleCell) => this.radiusOf(get(d)))
-            .attr("ry", (d: IcicleCell) => this.radiusOf(get(d)));
+            .attr("rx", (d: IcicleCell) => d.kind === "bridge" ? 0 : this.radiusOf(get(d)))
+            .attr("ry", (d: IcicleCell) => d.kind === "bridge" ? 0 : this.radiusOf(get(d)));
     }
 
     /**
@@ -745,7 +761,7 @@ export default class Icicle {
         };
 
         const cells = this.cellGroup.selectAll<SVGGElement, IcicleCell>("g.cell")
-            .data(view.cells, (d: IcicleCell) => d.key);
+            .data(view.cells.filter(c => c.kind !== "bridge" || c.parent), (d: IcicleCell) => d.key);
 
         const entering = cells.enter()
             .append("g")
@@ -791,7 +807,7 @@ export default class Icicle {
 
         // Cells that enter start where they were in the previous view, or fade in when there is no such place.
         this.setRects(entering.select("rect"), (d: IcicleCell) =>
-            this.inset(mapping ? Icicle.mapRect(rects.get(d.key)!, mapping) : rects.get(d.key)!));
+            this.drawn(d, mapping ? Icicle.mapRect(rects.get(d.key)!, mapping) : rects.get(d.key)!));
 
         const merged = entering.merge(cells);
         merged.attr("class", (d: IcicleCell) => `cell ${d.kind}`)
@@ -801,7 +817,7 @@ export default class Icicle {
         merged.select("rect").style("fill", (d: IcicleCell) => this.colorOf(d));
 
         const moving = merged.transition("zoom").duration(duration).ease(ease).style("opacity", 1);
-        this.setRects(moving.select("rect"), (d: IcicleCell) => this.inset(rects.get(d.key)!));
+        this.setRects(moving.select("rect"), (d: IcicleCell) => this.drawn(d, rects.get(d.key)!));
 
         // Cells that leave move to where they would be in the new view, or fade out when there is no such place.
         const leaving = cells.exit<IcicleCell>().attr("class", "cell-exit").style("pointer-events", "none");
@@ -814,7 +830,7 @@ export default class Icicle {
             if (!old) {
                 return { x: 0, y: 0, width: 0, height: 0 };
             }
-            return this.inset(mapping ? Icicle.invertRect(old, mapping) : old);
+            return this.drawn(d, mapping ? Icicle.invertRect(old, mapping) : old);
         });
 
         this.cellElements = new Map();
@@ -1082,20 +1098,12 @@ export default class Icicle {
         let parent = this.layout.groupOf(this.currentRoot)?.parent
             ?? this.records.get(this.currentRoot)?.parent
             ?? null;
+        // A unit is not a view of its own: a group of its members goes back to the view of its parent.
+        while (parent && this.layout.unitOf(parent)) {
+            parent = this.layout.unitOf(parent)!.parent;
+        }
         while (parent && parent !== this.root && this.records.get(parent)?.level === null) {
             parent = this.records.get(parent)!.parent;
-        }
-        return parent;
-    }
-
-    /**
-     * The parent in the data of the nodes in a group: for a group within an expanded group, the parent of the outer
-     * group.
-     */
-    private dataParentOf(groupNode: DataNode): DataNode | null {
-        let parent: DataNode | null = this.layout.groupOf(groupNode)?.parent ?? null;
-        while (parent && this.layout.groupOf(parent)) {
-            parent = this.layout.groupOf(parent)!.parent;
         }
         return parent;
     }

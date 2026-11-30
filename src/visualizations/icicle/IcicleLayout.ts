@@ -1,8 +1,8 @@
 import DataNode from "./../../DataNode";
 
 /**
- * What a cell stands for: a node of the data, a group of small children of one parent ("other"), or the levels a
- * hierarchy skips between a parent and a child ("bridge", drawn in the color of the parent over the band of the child).
+ * What a cell stands for: a node of the data, a group of small children of one parent ("other"), or a unit of the
+ * children of one parent that skip a level ("bridge", drawn in the color of the parent over the band of the unit).
  */
 export type IcicleCellKind = "node" | "other" | "bridge";
 
@@ -17,12 +17,13 @@ export interface IcicleCell {
     kind: IcicleCellKind;
 
     /**
-     * The node the cell stands for: for a group, the node the layout made for it; for a bridge, the parent.
+     * The node the cell stands for: for a group or a unit, the node the layout made for it.
      */
     node: DataNode;
 
     /**
-     * The cell of the nearest ancestor that has a cell in the same view. For a bridge, the cell of the parent.
+     * The cell of the nearest ancestor that has a cell in the same view. The members of a unit have the bridge as their
+     * parent cell, and the bridge has the parent of the unit.
      */
     parent: IcicleCell | null;
 
@@ -56,7 +57,7 @@ export interface IcicleView {
     rootKey: string;
 
     /**
-     * Node and group cells (parents before children), then bridges.
+     * The cells, parents before their children.
      */
     cells: IcicleCell[];
 
@@ -64,6 +65,17 @@ export interface IcicleView {
      * The levels that get a column, in ascending order.
      */
     levels: number[];
+}
+
+/**
+ * A unit of the children of a parent that start after its first child column, made by the layout. It is sorted and
+ * grouped as one child, with the total count of its members, and drawn as one bridge in the skipped column.
+ */
+export interface IcicleUnit {
+    key: string;
+    level: number;
+    parent: DataNode;
+    members: DataNode[];
 }
 
 /**
@@ -116,6 +128,7 @@ export interface IciclePlacement {
  */
 export default class IcicleLayout {
     private readonly groups: WeakMap<DataNode, IcicleGroup> = new WeakMap();
+    private readonly units: WeakMap<DataNode, IcicleUnit> = new WeakMap();
 
     /**
      * A key per node, independent of its id: ids can repeat in the data.
@@ -139,6 +152,32 @@ export default class IcicleLayout {
      */
     public groupOf(node: DataNode): IcicleGroup | undefined {
         return this.groups.get(node);
+    }
+
+    /**
+     * The unit a node was made for by this layout, if any.
+     */
+    public unitOf(node: DataNode): IcicleUnit | undefined {
+        return this.units.get(node);
+    }
+
+    /**
+     * The parent in the data of a node the layout made (a group or a unit): the first ancestor that is a node of the
+     * data. Undefined for a node of the data.
+     */
+    public dataParentOf(node: DataNode): DataNode | undefined {
+        let parent: DataNode | undefined = this.groups.get(node)?.parent ?? this.units.get(node)?.parent;
+        while (parent && (this.groups.has(parent) || this.units.has(parent))) {
+            parent = this.groups.get(parent)?.parent ?? this.units.get(parent)!.parent;
+        }
+        return parent;
+    }
+
+    /**
+     * The key of the cell of a node: the key of a group or unit, or one made for a node of the data.
+     */
+    private cellKeyOf(node: DataNode): string {
+        return this.groups.get(node)?.key ?? this.units.get(node)?.key ?? this.keyOf(node);
     }
 
     /**
@@ -166,13 +205,14 @@ export default class IcicleLayout {
 
             const isRoot = node === root;
             const group = this.groups.get(node);
-            const level = group ? (isRoot ? group.level - 1 : group.level) : this.options.levelOf(node);
+            const unit = this.units.get(node);
+            const level = group && isRoot ? group.level - 1 : this.levelOfNode(node);
             let cell: IcicleCell | null = null;
 
             if (level !== null) {
                 cell = {
-                    key: group ? group.key : this.keyOf(node),
-                    kind: group ? "other" : "node",
+                    key: this.cellKeyOf(node),
+                    kind: group ? "other" : unit ? "bridge" : "node",
                     node,
                     parent,
                     startLevel: level,
@@ -207,7 +247,7 @@ export default class IcicleLayout {
                 if (level !== null) {
                     const groupNode = new DataNode(-1, this.options.otherLabel, division.grouped, count, 0, {});
                     this.groups.set(groupNode, {
-                        key: `${this.groups.get(node)?.key ?? this.keyOf(node)}/other`,
+                        key: `${this.cellKeyOf(node)}/other`,
                         level,
                         parent: node,
                         members: division.grouped
@@ -223,8 +263,8 @@ export default class IcicleLayout {
     }
 
     /**
-     * Limits a placement to the levels up to `levelLimit` (and `maxLevels` from the root), ends every cell at the
-     * level before its first descendant or at the last level, and adds the bridges.
+     * Limits a placement to the levels up to `levelLimit` (and `maxLevels` from the root), and ends every cell at the
+     * level before its first descendant or at the last level.
      */
     public view(placement: IciclePlacement, levelLimit: number = Infinity): IcicleView {
         const { root, cells, next } = placement;
@@ -243,7 +283,9 @@ export default class IcicleLayout {
                 continue;
             }
             const below = next.get(cell) ?? null;
-            const end = below === null ? cell.startLevel : Math.max(cell.startLevel, Math.min(below - 1, lastAllowed));
+            const end = below === null
+                ? cell.startLevel
+                : Math.max(cell.startLevel, Math.min(below - 1, lastAllowed));
             copies.set(cell, {
                 ...cell,
                 parent: cell.parent ? copies.get(cell.parent) ?? null : null,
@@ -265,35 +307,21 @@ export default class IcicleLayout {
         }
 
         const lastLevel = levels[levels.length - 1];
-        const bridges: IcicleCell[] = [];
         for (const cell of visible) {
             if (cell.kind === "other" && cell.node !== root) {
                 cell.endLevel = lastLevel;
             }
-            const p = cell.parent;
-            if (p && levels.some(l => l > p.endLevel && l < cell.startLevel)) {
-                bridges.push({
-                    ...cell,
-                    key: `${cell.key}/bridge`,
-                    kind: "bridge",
-                    node: p.node,
-                    parent: p,
-                    startLevel: p.endLevel + 1,
-                    endLevel: cell.startLevel - 1,
-                    scale: 1,
-                    hiddenLevels: false
-                });
-            }
         }
 
-        return { root, rootKey: rootCell ? copies.get(rootCell)!.key : "", cells: visible.concat(bridges), levels };
+        return { root, rootKey: rootCell ? copies.get(rootCell)!.key : "", cells: visible, levels };
     }
 
     /**
      * Decides which visible children of a node keep a cell of their own ("named") and which are grouped, and the extent
-     * each gets. This is the only place where group membership is decided. Shares are taken of the count of the node
-     * (or of the sum of its visible children, when that is larger); extents divide the extent of the node over the
-     * visible children only, so they fill it.
+     * each gets. The children that start after the first child column count as one child: their unit (see
+     * `childrenWithUnit`). This is the only place where group membership is decided. Shares are taken of the count of
+     * the node (or of the sum of its visible children, when that is larger); extents divide the extent of the node over
+     * the visible children only, so they fill it.
      *
      * - A child goes into the group when its share of the count of the node is below `groupMinShare` or when
      *   `groupMaxChildren` children come before it. No group of one node is formed, and no group of every node: then
@@ -304,7 +332,7 @@ export default class IcicleLayout {
      *   above the minimum stay to scale. Without grouping, every child stays to scale.
      */
     public divide(node: DataNode, extent: number, minExtent: number = 0, minNodeExtent: number = 0) {
-        const children = this.visibleChildren(node).sort(this.options.compare);
+        const children = this.childrenWithUnit(node).sort(this.options.compare);
         const unit = extent / (sum(children) || 1);
         const scaled = (nodes: DataNode[]) => sum(nodes) * unit;
         const proportional = (named: DataNode[], grouped: DataNode[]) => ({
@@ -423,9 +451,28 @@ export default class IcicleLayout {
         return result;
     }
 
+    /**
+     * The visible children of a node, where the ones that start after the first child column are replaced by one unit
+     * in that column. The unit is a node made by the layout: no name, id -1, the members as children and their total as
+     * count, so that `sortNodes` compares it with its siblings by that total. Its members are divided the same way when
+     * the unit is laid out, so children that skip two levels form a unit within the unit.
+     */
+    public childrenWithUnit(node: DataNode): DataNode[] {
+        const children = this.visibleChildren(node);
+        const first = children.reduce((min, c) => Math.min(min, this.levelOfNode(c)!), Infinity);
+        const later = children.filter(c => this.levelOfNode(c)! > first);
+        if (later.length === 0) {
+            return children;
+        }
+
+        const unit = new DataNode(-1, "", later, sum(later), 0, {});
+        this.units.set(unit, { key: `${this.cellKeyOf(node)}/unit`, level: first, parent: node, members: later });
+        const inUnit = new Set(later);
+        return children.filter(c => !inUnit.has(c)).concat(unit);
+    }
+
     private levelOfNode(node: DataNode): number | null {
-        const group = this.groups.get(node);
-        return group ? group.level : this.options.levelOf(node);
+        return this.groups.get(node)?.level ?? this.units.get(node)?.level ?? this.options.levelOf(node);
     }
 
     /**

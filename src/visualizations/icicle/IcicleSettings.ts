@@ -90,9 +90,11 @@ export default class IcicleSettings extends Settings {
 
     /**
      * Returns the level (column or row) of a node; by default its depth. The value is rounded; a node with a negative
-     * level or NaN gets no cell and its children take its place. A node whose children skip levels covers the skipped
-     * levels. Unlike the other functions, it gets the d3 hierarchy node (with `depth` and `parent`), so that the same
-     * function works for the `getLevel` of the Treemap.
+     * level or NaN gets no cell and its children take its place. A node whose children all skip levels covers the
+     * skipped levels. Children that start later than their siblings form one unit, drawn as one band in the color of
+     * the parent and joined to it; the unit is sorted and grouped as one child, with the total of its members, and its
+     * members are sorted and grouped inside it. Unlike the other functions, it gets the d3 hierarchy node (with `depth`
+     * and `parent`), so that the same function works for the `getLevel` of the Treemap.
      */
     getLevel: (x: HierarchyNode<DataNode>) => number = (x: HierarchyNode<DataNode>) => x.depth;
 

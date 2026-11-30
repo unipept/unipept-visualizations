@@ -80,7 +80,7 @@ describe("IcicleLayout", () => {
             expect(cellNamed(view.cells, "b").from).toBeCloseTo(30 / 90);
         });
 
-        it("should let a cell cover skipped levels and bridge to a child that starts later than its siblings", () => {
+        it("should let a cell cover skipped levels and put a child that starts later in a unit", () => {
             const data: DataNodeLike = {
                 name: "root", count: 10, selfCount: 0, children: [
                     { name: "x", count: 6, selfCount: 6 },
@@ -91,10 +91,15 @@ describe("IcicleLayout", () => {
             const view = layout.compute(root);
 
             expect(cellNamed(view.cells, "root").endLevel).toEqual(0);
-            expect(cellNamed(view.cells, "y")).toMatchObject({ startLevel: 3, endLevel: 4 });
-            const bridge = view.cells.find(c => c.key === `${cellNamed(view.cells, "y").key}/bridge`)!;
-            expect(bridge).toMatchObject({ kind: "bridge", startLevel: 1, endLevel: 2, node: root });
+            const y = cellNamed(view.cells, "y");
+            expect(y).toMatchObject({ startLevel: 3, endLevel: 4 });
+            // The unit of y covers the skipped levels as one bridge, and y hangs below it.
+            const bridge = y.parent!;
+            expect(bridge).toMatchObject({ kind: "bridge", startLevel: 1, endLevel: 2 });
             expect(bridge.from).toBeCloseTo(0.6);
+            expect(bridge.to).toBeCloseTo(1);
+            expect(bridge.parent).toBe(cellNamed(view.cells, "root"));
+            expect(layout.unitOf(bridge.node)!.members).toEqual([root.children[1]]);
         });
 
         it("should hide levels at which no cell starts", () => {
@@ -211,21 +216,33 @@ describe("IcicleLayout", () => {
             expect(groupOf(uncapped.layout.compute(uncapped.root))).toBeUndefined();
         });
 
-        it("should line a group up with its siblings when the grouped nodes start later", () => {
+        it("should line a group up with its siblings, and group a unit as one child", () => {
             const data: DataNodeLike = {
                 name: "root", count: 100, selfCount: 0, children: [
                     { name: "x", count: 90, selfCount: 0, children: [{ name: "x1", count: 90, selfCount: 90 }] },
-                    { name: "y", count: 6, selfCount: 6 },
-                    { name: "z", count: 4, selfCount: 4 }
+                    { name: "w", count: 5, selfCount: 5 },
+                    { name: "y", count: 3, selfCount: 3 },
+                    { name: "z", count: 2, selfCount: 2 }
                 ]
             };
-            const { root, layout } = layoutFor(data, { root: 0, x: 1, x1: 2, y: 3, z: 3 }, {
+            const { root, layout } = layoutFor(data, { root: 0, x: 1, x1: 2, w: 1, y: 3, z: 3 }, {
                 ...grouping,
-                groupMinShare: 0.1,
+                groupMinShare: 0.06,
                 hideEmptyLevels: false
             });
+            const view = layout.compute(root);
 
-            expect(groupOf(layout.compute(root))).toMatchObject({ startLevel: 1, endLevel: 2 });
+            // y and z skip level 2 and form one unit of 5, which is grouped with w as one child.
+            const other = groupOf(view)!;
+            expect(other).toMatchObject({ startLevel: 1, endLevel: 2 });
+            const members = layout.groupOf(other.node)!.members;
+            expect(members.map(n => n.name)).toEqual(["w", ""]);
+            expect(layout.unitOf(members[1])!.members.map(n => n.name)).toEqual(["y", "z"]);
+
+            // Expanding the group shows the unit again: one bridge with y and z below it.
+            const expanded = layout.compute(other.node);
+            const bridge = expanded.cells.find(c => c.kind === "bridge")!;
+            expect(expanded.cells.filter(c => c.parent === bridge).map(c => c.node.name)).toEqual(["y", "z"]);
         });
 
         it("should group children too small to draw, but never the first one", () => {
@@ -320,12 +337,15 @@ describe("IcicleLayout", () => {
          * Under every cell, the named children are sorted by count and the group, if any, comes last.
          */
         const expectSortedPerVisibleParent = (view: IcicleView) => {
+            // Under every cell (and under a unit), the named children and units are sorted by count and "other" comes
+            // last; a unit counts with the total of its members.
             const parents = new Set(view.cells.map(c => c.parent));
             for (const parent of parents) {
                 const children = view.cells
-                    .filter(c => c.parent === parent && c.kind !== "bridge" && c.node !== view.root)
+                    .filter(c => c.parent === parent && c.node !== view.root)
                     .sort((a, b) => a.from - b.from);
-                const named = children.filter(c => c.kind === "node");
+                const named = children.filter(c => c.kind !== "other");
+                expect(children.filter(c => c.kind === "bridge").length).toBeLessThanOrEqual(1);
                 named.slice(1).forEach((c, i) => expect(c.node.count).toBeLessThanOrEqual(named[i].node.count));
                 const others = children.filter(c => c.kind === "other");
                 expect(others.length).toBeLessThanOrEqual(1);
@@ -339,8 +359,9 @@ describe("IcicleLayout", () => {
             const { root, layout } = layoutFor(lineage, lineageLevels, { hideEmptyLevels: false });
             const view = layout.compute(root);
 
-            const under = view.cells.filter(c => c.parent === cellNamed(view.cells, "M") && c.kind !== "bridge");
-            expect(under.map(c => c.node.name)).toEqual(["P", "G", "C", "S"]);
+            // G skips a level and forms a unit of 4, sorted between P and C.
+            const under = view.cells.filter(c => c.parent === cellNamed(view.cells, "M"));
+            expect(under.map(c => c.kind === "bridge" ? "unit" : c.node.name)).toEqual(["P", "unit", "C", "S"]);
             expectSortedPerVisibleParent(view);
             // The visible children fill M; the counts that E holds itself belong to no visible child.
             expect(under[under.length - 1].to).toBeCloseTo(cellNamed(view.cells, "M").to);
@@ -354,8 +375,8 @@ describe("IcicleLayout", () => {
             });
             const view = layout.compute(root);
 
-            const under = view.cells.filter(c => c.parent === cellNamed(view.cells, "M") && c.kind !== "bridge");
-            expect(under.map(c => c.node.name)).toEqual(["P", "G", "other"]);
+            const under = view.cells.filter(c => c.parent === cellNamed(view.cells, "M"));
+            expect(under.map(c => c.kind === "bridge" ? "unit" : c.node.name)).toEqual(["P", "unit", "other"]);
             const group = layout.groupOf(under[2].node)!;
             expect(group.members.map(n => n.name)).toEqual(["C", "S"]);
             expect(group.parent.name).toEqual("M");
@@ -374,7 +395,7 @@ describe("IcicleLayout", () => {
             // G starts at level 3 below M (level 1): level 2 is skipped for G and bridged; E and L are not levels.
             const bridges = view.cells.filter(c => c.kind === "bridge");
             expect(bridges).toHaveLength(1);
-            expect(bridges[0]).toMatchObject({ startLevel: 2, endLevel: 2, node: cellNamed(view.cells, "M").node });
+            expect(bridges[0]).toMatchObject({ startLevel: 2, endLevel: 2, parent: cellNamed(view.cells, "M") });
             expect(cellNamed(view.cells, "M").endLevel).toEqual(1);
 
             const e = root.children[0].children.find(c => c.name === "E")!;
@@ -408,6 +429,89 @@ describe("IcicleLayout", () => {
                     expectSortedPerVisibleParent(layout.compute(cell.node, 2 / 500, minNode));
                 }
             }
+        });
+    });
+
+    describe("units of children that skip a level", () => {
+        const levels = { root: 0, a: 1, b: 2, c: 3, d: 2, e: 2, f: 2, g: 2 };
+
+        it("should sort a unit among its siblings by the total of its members, and its members inside it", () => {
+            const data: DataNodeLike = {
+                name: "root", count: 13, selfCount: 0, children: [
+                    { name: "a", count: 5, selfCount: 5 },
+                    { name: "d", count: 2, selfCount: 2 },
+                    { name: "e", count: 4, selfCount: 4 },
+                    { name: "f", count: 1, selfCount: 1 },
+                    { name: "g", count: 1, selfCount: 1 }
+                ]
+            };
+            // d, e, f and g skip level 1: one unit of 8, before a.
+            const { root, layout } = layoutFor(data, { ...levels, root: 0 }, { hideEmptyLevels: false });
+            const view = layout.compute(root);
+
+            const bridge = view.cells.find(c => c.kind === "bridge")!;
+            expect(bridge).toMatchObject({ startLevel: 1, endLevel: 1, from: 0 });
+            expect(bridge.to).toBeCloseTo(8 / 13);
+            const members = view.cells.filter(c => c.parent === bridge).map(c => c.node.name);
+            expect(members).toEqual(["e", "d", "f", "g"]);
+
+            // A custom comparator compares the unit as a node without a name, with the total as its count.
+            const byName = layoutFor(data, levels, {
+                hideEmptyLevels: false,
+                compare: (x: DataNode, y: DataNode) => x.name.localeCompare(y.name)
+            });
+            const named = byName.layout.compute(byName.root);
+            expect(named.cells.find(c => c.kind === "bridge")!.from).toEqual(0);
+        });
+
+        it("should count a unit as one child for grouping, and group its members inside it", () => {
+            const data: DataNodeLike = {
+                name: "root", count: 100, selfCount: 0, children: [
+                    { name: "a", count: 50, selfCount: 50 },
+                    { name: "d", count: 20, selfCount: 20 },
+                    { name: "e", count: 15, selfCount: 15 },
+                    { name: "f", count: 10, selfCount: 10 },
+                    { name: "g", count: 5, selfCount: 5 }
+                ]
+            };
+            const custom = { ...levels, a: 1, d: 2, e: 2, f: 2, g: 2 };
+            const { root, layout } = layoutFor(data, custom, { enableGrouping: true, groupMaxChildren: 2 });
+            const view = layout.compute(root);
+
+            // The unit of 50 is one child: with a, two children, so nothing of the root is grouped.
+            expect(view.cells.filter(c => c.kind === "other" && c.parent?.node === root)).toHaveLength(0);
+            // Inside the unit, two members keep a cell and the rest go into the unit's own "other", last.
+            const bridge = view.cells.find(c => c.kind === "bridge")!;
+            const inside = view.cells.filter(c => c.parent === bridge).sort((x, y) => x.from - y.from);
+            expect(inside.map(c => c.node.name)).toEqual(["d", "e", "other"]);
+            expect(inside[2]).toMatchObject({ startLevel: 2 });
+            expect(inside[2].to).toBeCloseTo(bridge.to);
+            const group = layout.groupOf(inside[2].node)!;
+            expect(group.members.map(n => n.name)).toEqual(["f", "g"]);
+            expect(layout.dataParentOf(inside[2].node)).toBe(root);
+        });
+
+        it("should form a unit within the unit for children that skip two levels", () => {
+            const data: DataNodeLike = {
+                name: "root", count: 10, selfCount: 0, children: [
+                    { name: "a", count: 5, selfCount: 5 },
+                    { name: "b", count: 3, selfCount: 3 },
+                    { name: "c", count: 2, selfCount: 2 }
+                ]
+            };
+            const { root, layout } = layoutFor(data, levels, { hideEmptyLevels: false });
+            const view = layout.compute(root);
+
+            const outer = view.cells.find(c => c.kind === "bridge" && c.parent?.node === root)!;
+            expect(outer).toMatchObject({ startLevel: 1, endLevel: 1 });
+            const inner = view.cells.find(c => c.kind === "bridge" && c.parent === outer)!;
+            expect(inner).toMatchObject({ startLevel: 2, endLevel: 2 });
+            expect(cellNamed(view.cells, "b").parent).toBe(outer);
+            expect(cellNamed(view.cells, "c").parent).toBe(inner);
+            expect(cellNamed(view.cells, "c").startLevel).toEqual(3);
+
+            // Zooming into a member of a unit lays it out as any root.
+            expect(layout.compute(root.children[2]).cells.map(c => c.node.name)).toEqual(["c"]);
         });
     });
 
