@@ -14,6 +14,21 @@ const ownedAttribute = "data-unipept-tooltip";
 const styleAttribute = "data-unipept-tooltip-style";
 
 /**
+ * Distance in pixels between the mouse cursor and the nearest corner of the tooltip.
+ */
+const cursorOffset = 10;
+
+/**
+ * Smallest distance in pixels that the tooltip keeps from the edge of the viewport.
+ */
+const viewportMargin = 4;
+
+/**
+ * Distance in pixels the tooltip is moved over to measure the scale of the box it is positioned against.
+ */
+const probeDistance = 100;
+
+/**
  * A tooltip that follows the mouse cursor.
  *
  * All visualizations that share a container share one tooltip element: only one cursor exists, so only one tooltip can
@@ -88,12 +103,15 @@ export default class Tooltip {
         const element = this.ensureElement();
 
         element.innerHTML = content;
-        this.moveTo(element, event);
 
+        // A popover that is not open is not rendered, so it has to be open before its size can be measured. Both
+        // happen before the next paint, so the tooltip is never seen in its old position.
         if (!this.visible) {
             this.visible = true;
             this.setVisibility(element, true);
         }
+
+        this.moveTo(element, event);
     }
 
     /**
@@ -138,11 +156,60 @@ export default class Tooltip {
         return this.element;
     }
 
+    /**
+     * Places the tooltip next to the mouse cursor, below and to the right of it. On an axis where the tooltip does not
+     * fit on that side of the cursor, it goes on the other side, and where it fits on neither side it is pushed against
+     * the edge of the viewport instead.
+     *
+     * The viewport is the reference: the area that a fixed element and the client coordinates of a mouse event are
+     * both expressed in, without scroll bars, also when an element is shown fullscreen.
+     */
     private moveTo(element: HTMLElement, event: MouseEvent): void {
-        // Viewport coordinates rather than page coordinates: a fullscreen element is laid out against the viewport,
-        // while the document behind it keeps the scroll offset that page coordinates are expressed in.
-        element.style.top = `${event.clientY + 10}px`;
-        element.style.left = `${event.clientX + 10}px`;
+        // Measured at the origin, where the full width of the viewport is available to it: closer to the right edge,
+        // the browser would make the tooltip narrower and wrap its content instead of letting it overflow.
+        element.style.left = "0px";
+        element.style.top = "0px";
+
+        const box = element.getBoundingClientRect();
+
+        // The tooltip is positioned against the viewport, except when it is not in the top layer and an ancestor has a
+        // transform. A second position shows where the box it is positioned against starts, and how it is scaled.
+        element.style.left = `${probeDistance}px`;
+        element.style.top = `${probeDistance}px`;
+
+        const probe = element.getBoundingClientRect();
+        const scaleX = probe.left > box.left ? (probe.left - box.left) / probeDistance : 1;
+        const scaleY = probe.top > box.top ? (probe.top - box.top) / probeDistance : 1;
+
+        const viewport = element.ownerDocument.documentElement;
+        const x = Tooltip.place(event.clientX, box.width, viewport.clientWidth);
+        const y = Tooltip.place(event.clientY, box.height, viewport.clientHeight);
+
+        element.style.left = `${(x - box.left) / scaleX}px`;
+        element.style.top = `${(y - box.top) / scaleY}px`;
+    }
+
+    /**
+     * Returns where the tooltip starts on one axis, in client coordinates.
+     *
+     * @param cursor The position of the mouse cursor.
+     * @param size The size of the tooltip.
+     * @param viewport The size of the viewport, which is zero when the document has no layout.
+     */
+    private static place(cursor: number, size: number, viewport: number): number {
+        const after = cursor + cursorOffset;
+
+        if (viewport <= 0 || after + size <= viewport - viewportMargin) {
+            return after;
+        }
+
+        const before = cursor - cursorOffset - size;
+
+        if (before >= viewportMargin) {
+            return before;
+        }
+
+        return Math.max(viewportMargin, viewport - viewportMargin - size);
     }
 
     private setVisibility(element: HTMLElement, visible: boolean): void {

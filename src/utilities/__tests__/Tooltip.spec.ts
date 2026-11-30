@@ -136,6 +136,118 @@ describe("Tooltip", () => {
         expect(element.style.top).toEqual("160px");
     });
 
+    describe("near the edge of the viewport", () => {
+        /**
+         * Gives a document without layout a viewport of the given size, and gives the tooltip element the given size.
+         * The tooltip is positioned against a box that starts at the given origin, which is what a transformed
+         * ancestor does to a fixed element.
+         */
+        function layout(
+            dom: JSDOM,
+            viewport: { width: number, height: number },
+            tooltip: { width: number, height: number },
+            origin: { x: number, y: number } = { x: 0, y: 0 }
+        ): void {
+            const root = dom.window.document.documentElement;
+            Object.defineProperty(root, "clientWidth", { configurable: true, value: viewport.width });
+            Object.defineProperty(root, "clientHeight", { configurable: true, value: viewport.height });
+
+            dom.window.HTMLElement.prototype.getBoundingClientRect = function(this: HTMLElement): DOMRect {
+                const left = origin.x + parseFloat(this.style.left || "0");
+                const top = origin.y + parseFloat(this.style.top || "0");
+                return {
+                    x: left, y: top, left, top,
+                    width: tooltip.width, height: tooltip.height,
+                    right: left + tooltip.width, bottom: top + tooltip.height,
+                    toJSON: () => ({})
+                };
+            };
+        }
+
+        function position(dom: JSDOM): { left: string, top: string } {
+            const element = tooltipElements(dom)[0] as HTMLElement;
+            return { left: element.style.left, top: element.style.top };
+        }
+
+        it("should keep the tooltip below and to the right of the cursor when it fits there", () => {
+            const dom = createTestDom();
+            layout(dom, { width: 800, height: 600 }, { width: 100, height: 40 });
+
+            Tooltip.create(reference(dom)).show(mouseEvent(100, 50), "<div>Bacteria</div>");
+
+            expect(position(dom)).toEqual({ left: "110px", top: "60px" });
+        });
+
+        it("should put the tooltip to the left of the cursor near the right edge", () => {
+            const dom = createTestDom();
+            layout(dom, { width: 800, height: 600 }, { width: 100, height: 40 });
+
+            Tooltip.create(reference(dom)).show(mouseEvent(750, 50), "<div>Bacteria</div>");
+
+            expect(position(dom)).toEqual({ left: "640px", top: "60px" });
+        });
+
+        it("should put the tooltip above the cursor near the bottom edge", () => {
+            const dom = createTestDom();
+            layout(dom, { width: 800, height: 600 }, { width: 100, height: 40 });
+
+            Tooltip.create(reference(dom)).show(mouseEvent(100, 580), "<div>Bacteria</div>");
+
+            expect(position(dom)).toEqual({ left: "110px", top: "530px" });
+        });
+
+        it("should put the tooltip above and to the left of the cursor near the bottom right corner", () => {
+            const dom = createTestDom();
+            layout(dom, { width: 800, height: 600 }, { width: 100, height: 40 });
+
+            Tooltip.create(reference(dom)).show(mouseEvent(790, 590), "<div>Bacteria</div>");
+
+            expect(position(dom)).toEqual({ left: "680px", top: "540px" });
+        });
+
+        it("should push the tooltip against the edge when it fits on neither side of the cursor", () => {
+            const dom = createTestDom();
+            layout(dom, { width: 300, height: 200 }, { width: 250, height: 150 });
+
+            Tooltip.create(reference(dom)).show(mouseEvent(150, 100), "<div>Bacteria</div>");
+
+            expect(position(dom)).toEqual({ left: "46px", top: "46px" });
+        });
+
+        it("should start a tooltip that is larger than the viewport at the edge of the viewport", () => {
+            const dom = createTestDom();
+            layout(dom, { width: 300, height: 200 }, { width: 400, height: 300 });
+
+            Tooltip.create(reference(dom)).show(mouseEvent(150, 100), "<div>Bacteria</div>");
+
+            expect(position(dom)).toEqual({ left: "4px", top: "4px" });
+        });
+
+        it("should keep the tooltip in the viewport while it follows the cursor", () => {
+            const dom = createTestDom();
+            layout(dom, { width: 800, height: 600 }, { width: 100, height: 40 });
+            const tooltip = Tooltip.create(reference(dom));
+
+            tooltip.show(mouseEvent(100, 50), "<div>Bacteria</div>");
+            tooltip.move(mouseEvent(750, 580));
+
+            expect(position(dom)).toEqual({ left: "640px", top: "530px" });
+
+            tooltip.move(mouseEvent(200, 150));
+
+            expect(position(dom)).toEqual({ left: "210px", top: "160px" });
+        });
+
+        it("should place the tooltip in client coordinates when it is positioned against a moved box", () => {
+            const dom = createTestDom();
+            layout(dom, { width: 800, height: 600 }, { width: 100, height: 40 }, { x: 30, y: 20 });
+
+            Tooltip.create(reference(dom)).show(mouseEvent(750, 50), "<div>Bacteria</div>");
+
+            expect(position(dom)).toEqual({ left: "610px", top: "40px" });
+        });
+    });
+
     it("should hide the tooltip again", () => {
         const dom = createTestDom();
         const tooltip = Tooltip.create(reference(dom));
