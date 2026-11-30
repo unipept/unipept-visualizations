@@ -307,10 +307,32 @@ describe("IcicleLayout", () => {
             }
             expect(steps).toEqual(6);
 
+            // The root cell is the parent of the group, at its own level, over the whole extent; below it, only the
+            // members of the group.
             const expanded = layout.compute(first.node);
-            expect(expanded.rootKey).toEqual(first.key);
-            expect(cellNamed(expanded.cells, "other")).toMatchObject({ startLevel: 0, from: 0, to: 1 });
+            const rootCell = expanded.cells.find(c => c.key === expanded.rootKey)!;
+            expect(rootCell).toMatchObject({ node: root, part: first.node, kind: "node", startLevel: 0 });
+            expect(rootCell).toMatchObject({ from: 0, to: 1 });
+            expect(rootCell.key).toEqual(layout.compute(root).rootKey);
+            const members = new Set(layout.groupOf(first.node)!.members);
+            const below = expanded.cells.filter(c => c.parent === rootCell);
+            expect(below.filter(c => c.kind === "node").every(c => members.has(c.node))).toBe(true);
+            expect(below[below.length - 1].to).toBeCloseTo(1);
             expect(layout.groupOf(first.node)!.parent).toBe(root);
+        });
+
+        it("should keep a group as its own root cell when its parent has no level", () => {
+            const { data, levels } = flat([50, 30, 10, 5, 5]);
+            const { root, layout } = layoutFor(data, { ...levels, root: undefined as unknown as number }, {
+                ...grouping,
+                groupMaxChildren: 2
+            });
+            const group = groupOf(layout.compute(root))!;
+            const expanded = layout.compute(group.node);
+
+            expect(expanded.rootKey).toEqual(group.key);
+            expect(cellNamed(expanded.cells, "other")).toMatchObject({ part: null, startLevel: 0, from: 0, to: 1 });
+            expect(expanded.cells.filter(c => c.kind === "node").map(c => c.node.name)).toEqual(["c2", "c3", "c4"]);
         });
     });
 
@@ -382,9 +404,10 @@ describe("IcicleLayout", () => {
             expect(group.parent.name).toEqual("M");
             expectSortedPerVisibleParent(view);
 
-            // Expanding the group shows those visible children, sorted.
+            // Expanding the group shows those visible children, sorted, below M.
             const expanded = layout.compute(under[2].node);
-            expect(expanded.cells.filter(c => c.kind === "node").map(c => c.node.name)).toEqual(["C", "S"]);
+            expect(expanded.cells.filter(c => c.kind === "node").map(c => c.node.name)).toEqual(["M", "C", "S"]);
+            expect(cellNamed(expanded.cells, "C").parent).toBe(cellNamed(expanded.cells, "M"));
             expectSortedPerVisibleParent(expanded);
         });
 
@@ -489,6 +512,71 @@ describe("IcicleLayout", () => {
             const group = layout.groupOf(inside[2].node)!;
             expect(group.members.map(n => n.name)).toEqual(["f", "g"]);
             expect(layout.dataParentOf(inside[2].node)).toBe(root);
+        });
+
+        describe("expanding a group inside a unit", () => {
+            const data: DataNodeLike = {
+                name: "root", count: 100, selfCount: 0, children: [
+                    { name: "a", count: 50, selfCount: 50 },
+                    ...Object.entries({ d: 20, e: 15, f: 10, g: 3, h: 1, i: 1 })
+                        .map(([name, count]) => ({ name, count, selfCount: count }))
+                ]
+            };
+            const custom = { root: 0, a: 1, d: 2, e: 2, f: 2, g: 2, h: 2, i: 2 };
+            const setup = () => {
+                const { root, layout } = layoutFor(data, custom, { enableGrouping: true, groupMaxChildren: 2 });
+                const view = layout.compute(root);
+                const group = view.cells.find(c => c.kind === "other")!;
+                return { root, layout, view, group };
+            };
+
+            it("should show the members below the parent at its own level, joined by the bridge of the unit", () => {
+                const { root, layout, view, group } = setup();
+                expect(layout.groupOf(group.node)!.members.map(n => n.name)).toEqual(["f", "g", "h", "i"]);
+
+                const expanded = layout.compute(group.node);
+                expect(expanded.levels).toEqual([0, 1, 2]);
+                const rootCell = expanded.cells.find(c => c.key === expanded.rootKey)!;
+                expect(rootCell).toMatchObject({ node: root, part: group.node, startLevel: 0, endLevel: 0 });
+                expect(rootCell).toMatchObject({ from: 0, to: 1 });
+                expect(rootCell.key).toEqual(view.rootKey);
+
+                // The bridge spans the skipped level and keeps its key, so that it stays the same element.
+                const bridge = expanded.cells.find(c => c.kind === "bridge")!;
+                expect(bridge).toMatchObject({ parent: rootCell, startLevel: 1, endLevel: 1, from: 0, to: 1 });
+                expect(bridge.key).toEqual(view.cells.find(c => c.kind === "bridge")!.key);
+
+                // Only the members, grouped again by the same rules, fill the extent.
+                const below = expanded.cells.filter(c => c.parent === bridge);
+                expect(below.map(c => c.node.name)).toEqual(["f", "g", "other"]);
+                expect(below.every(c => c.startLevel === 2)).toBe(true);
+                expect(below[2].to).toBeCloseTo(1);
+                expect(expanded.cells.some(c => ["a", "d", "e"].includes(c.node.name))).toBe(false);
+            });
+
+            it("should keep the same parent as root cell for a group inside an expanded group", () => {
+                const { root, layout, group } = setup();
+                const inner = layout.compute(group.node).cells.find(c => c.kind === "other")!;
+                const nested = layout.compute(inner.node);
+
+                const rootCell = nested.cells.find(c => c.key === nested.rootKey)!;
+                expect(rootCell).toMatchObject({ node: root, part: inner.node, startLevel: 0 });
+                expect(nested.cells.filter(c => c.kind === "node" && c !== rootCell).map(c => c.node.name))
+                    .toEqual(["h", "i"]);
+                expect(layout.dataParentOf(inner.node)).toBe(root);
+            });
+
+            it("should count the level of the parent as the first level of the view", () => {
+                const { root, layout, group } = setup();
+                const placement = layout.place(group.node);
+                const limited = layout.view(placement, 1);
+                expect(limited.levels).toEqual([0, 1]);
+                expect(limited.cells.find(c => c.node === root)!.endLevel).toEqual(0);
+
+                const capped = layoutFor(data, custom, { enableGrouping: true, groupMaxChildren: 2, maxLevels: 2 });
+                const other = capped.layout.place(capped.root).cells.find(c => c.kind === "other")!;
+                expect(capped.layout.compute(other.node).levels).toEqual([0, 1]);
+            });
         });
 
         it("should form a unit within the unit for children that skip two levels", () => {

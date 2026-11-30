@@ -397,36 +397,112 @@ describe("Icicle", () => {
             expect(events).toEqual(["in Metazoa 2", "out Metazoa node"]);
         });
 
-        it("should expand a group into a view of its own, describe it in the info, and go back up", async() => {
+        it("should expand a group below the cell of its parent, describe it in the info, and go back up", async() => {
             const jsDom = createTestDom();
             const element = jsDom.window.document.getElementById("visualization")!;
 
             const roots: [DataNode, IcicleCellInfo][] = [];
+            const events: [string, DataNode, IcicleCellInfo][] = [];
             const settings = new IcicleSettings();
             settings.groupMaxChildren = 2;
             settings.otherLabel = "the rest";
+            settings.tooltipContainer = element;
             settings.rerootCallback = (d: DataNode, info: IcicleCellInfo) => roots.push([d, info]);
+            settings.mouseIn = (d: DataNode, _p, info: IcicleCellInfo) => events.push(["in", d, info]);
+            settings.clickCallback = (d: DataNode, info: IcicleCellInfo) => events.push(["click", d, info]);
             await createIcicle(jsDom, settings);
 
             const other = cellsOf(element)
                 .find(g => data(g).kind === "other" && data(g).node.children[0].name === "Negativicutes")!;
             expect(other).toBeDefined();
+            const firmicutes = data(cellNamed(element, "Firmicutes")).node as DataNode;
+            const before = cellNamed(element, "Firmicutes");
 
             dispatch(jsDom, other, "click");
             await waitForPromises(200);
 
+            // The new root is reported as the group, as before.
             const [node, info] = roots[1];
             expect(node).toMatchObject({ name: "the rest", id: -1, extra: {} });
             expect(info.kind).toEqual("other");
             expect(info.grouped.map(n => n.name)).toContain("Negativicutes");
             expect(info.parent!.name).toEqual("Firmicutes");
+            expect(info.expandedGroup).toBeNull();
             expect(settings.getTooltipText(node, info)).toEqual(`${info.grouped.length} nodes, ${node.count} hits`);
-            expect(cellsOf(element).map(g => data(g).node.name)).not.toContain("Firmicutes");
 
-            // A click on the group, now the root, goes back to the parent of the grouped nodes.
-            dispatch(jsDom, cellsOf(element).find(g => data(g).node === node)!, "click");
+            // The root cell stands for Firmicutes, in the same element, with only the grouped nodes below it.
+            const root = cellNamed(element, "Firmicutes");
+            expect(root).toBe(before);
+            expect(data(root)).toMatchObject({ part: node, from: 0, to: 1, startLevel: 2 });
+            const below = cellsOf(element).filter(g => data(g).parent === data(root)).map(g => data(g).node);
+            expect(below.length).toBeGreaterThan(0);
+            below.filter(n => n.id !== -1).forEach(n => expect(info.grouped).toContain(n));
+            expect(cellsOf(element).some(g => data(g).node.name === "Clostridia")).toBe(false);
+
+            const part = `${node.count.toLocaleString("en-US")} of ${firmicutes.count.toLocaleString("en-US")}`;
+            expect(root.querySelector("text.label")!.textContent).toEqual("Firmicutes");
+            expect(root.querySelector("text.secondary-label")!.textContent).toEqual(part);
+            expect(root.getAttribute("aria-label"))
+                .toEqual(`Firmicutes, ${part}, the rest: ${info.grouped.length} nodes`);
+
+            // Hovering it shows the parent, says it is an expanded group, and gives the parent with the group.
+            events.length = 0;
+            dispatch(jsDom, root, "mouseover");
+            const tip = element.querySelector(".tip")!.textContent!;
+            expect(tip).toContain("Firmicutes");
+            expect(tip).toContain(`the rest: ${info.grouped.length} nodes, ${node.count} hits`);
+            dispatch(jsDom, root, "mouseout");
+
+            // A click on it goes back to the view the group was in.
+            dispatch(jsDom, root, "click");
             await waitForPromises(200);
-            expect(roots[2][0].name).toEqual("Firmicutes");
+            for (const [kind, d, i] of events) {
+                expect([kind, d, i.expandedGroup, i.kind]).toEqual([kind, firmicutes, node, "node"]);
+            }
+            expect(events.map(e => e[0])).toEqual(["in", "click"]);
+            expect(roots[2][0]).toBe(firmicutes);
+            expect(cellsOf(element).some(g => data(g).node.name === "Clostridia")).toBe(true);
+            expect(cellsOf(element).some(g => data(g).part)).toBe(false);
+        });
+
+        it("should expand a group inside a unit below the cell of the parent, and zoom out with Escape", async() => {
+            const jsDom = createTestDom();
+            const element = jsDom.window.document.getElementById("visualization")!;
+            const settings = rankSettings();
+            settings.groupMaxChildren = 2;
+            const roots: string[] = [];
+            settings.rerootCallback = (d: DataNode) => roots.push(d.name);
+            const icicle = await createIcicle(jsDom, settings);
+
+            const family = data(cellNamed(element, "Lachnospiraceae")).node as DataNode;
+            icicle.reroot(family.id);
+            await waitForPromises(200);
+
+            // The species without a genus form a unit, whose small members are grouped.
+            const bridge = cellsOf(element).find(g => g.querySelector("rect.bridge"))!;
+            expect(bridge).toBe(cellNamed(element, "Lachnospiraceae"));
+            const other = cellsOf(element)
+                .find(g => data(g).kind === "other" && data(g).parent?.kind === "bridge")!;
+            dispatch(jsDom, other, "click");
+            await waitForPromises(200);
+
+            const root = cellNamed(element, "Lachnospiraceae");
+            const group = data(root).part as DataNode;
+            expect(group).toBe(data(other).node);
+            expect(data(root).startLevel).toEqual(ranks.indexOf("FAMILY"));
+            expect(root.querySelector("rect.bridge")).not.toBeNull();
+            const headers = Array.from(element.querySelectorAll("g.header text")).map(t => t.textContent);
+            expect(headers.slice(0, 3)).toEqual(["FAMILY", "GENUS", "SPECIES"]);
+            expect(root.querySelector("text.secondary-label")!.textContent)
+                .toEqual(`${group.count} of ${family.count}`);
+            const members = cellsOf(element).filter(g => data(g).node !== family);
+            expect(members.length).toBeGreaterThan(0);
+            members.forEach(g => expect(data(g).startLevel).toEqual(ranks.indexOf("SPECIES")));
+
+            members[0].dispatchEvent(new jsDom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+            await waitForPromises(200);
+            expect(roots[roots.length - 1]).toEqual("Lachnospiraceae");
+            expect(cellsOf(element).some(g => g === other || data(g).key === data(other).key)).toBe(true);
         });
 
         it("should look through nodes without a level, and zoom out to the nearest ancestor with a cell", async() => {
@@ -512,6 +588,12 @@ describe("Icicle", () => {
             expect(info.kind).toEqual("other");
             expect(info.parent).toBe(parent);
             expect(info.parent!.id).not.toEqual(-1);
+
+            // The root cell is still the parent, now with the count of the inner group.
+            const root = cellNamed(element, parent.name);
+            expect(data(root).part).toBe(roots[roots.length - 1][0]);
+            expect(root.querySelector("text.secondary-label")!.textContent)
+                .toEqual(`${data(inner).node.count} of ${parent.count}`);
         });
 
         it("should not expand a group when that is turned off", async() => {

@@ -50,6 +50,12 @@ export interface IcicleCellInfo {
      * True for a group that is drawn smaller than its share, to make room for `minNodeSize`.
      */
     notToScale: boolean;
+
+    /**
+     * For the root cell of an expanded group: the group (as for a cell of kind "other"). The cell stands for the parent
+     * of the group in the data and shows only the nodes in the group below it. Null for every other cell.
+     */
+    expandedGroup: DataNode | null;
 }
 
 export default class IcicleSettings extends Settings {
@@ -206,12 +212,14 @@ export default class IcicleSettings extends Settings {
     enableRerootOnClick: boolean = true;
 
     /**
-     * Callback that's called with the new root whenever the root changes.
+     * Callback that's called with the new root whenever the root changes. For an expanded group, that is the group.
      */
     rerootCallback: (node: DataNode, info: IcicleCellInfo) => void = () => {};
 
     /**
-     * Callback that's called whenever the user clicks on a cell, before the visualization zooms.
+     * Callback that's called whenever the user clicks on a cell, before the visualization zooms. Like the other
+     * functions, it gets the node the cell stands for: for the root cell of an expanded group, the parent of the group,
+     * with the group in `info.expandedGroup`.
      */
     clickCallback: (node: DataNode, info: IcicleCellInfo) => void = () => {};
 
@@ -275,9 +283,14 @@ export default class IcicleSettings extends Settings {
 
     /**
      * Returns the body of the tooltip: the count, how many nodes a group holds and whether it is to scale, the part of
-     * the count that is in no child, and whether there are more levels below.
+     * the count that is in no child, and whether there are more levels below. For the root cell of an expanded group:
+     * the name of the group, how many nodes it holds and its count.
      */
     getTooltipText: (x: DataNode, info: IcicleCellInfo) => string = (x: DataNode, info: IcicleCellInfo) => {
+        const group = info.expandedGroup;
+        if (group) {
+            return `${group.name}: ${group.children.length} nodes, ${group.count} hits`;
+        }
         if (info.kind === "other") {
             return `${info.grouped.length} nodes, ${x.count} hits${info.notToScale ? ", not to scale" : ""}`;
         }
@@ -292,8 +305,11 @@ export default class IcicleSettings extends Settings {
     getLabel: (x: DataNode, info: IcicleCellInfo) => string = (x: DataNode) => x.name;
 
     /**
-     * Returns the second line of text of a cell, shown when the cell has room for it. "" shows no second line.
+     * Returns the second line of text of a cell, shown when the cell has room for it. "" shows no second line. By
+     * default the count; for the root cell of an expanded group, the count of the group of the count of the node.
      */
-    getSecondaryLabel: (x: DataNode, info: IcicleCellInfo) => string =
-        (x: DataNode) => x.count.toLocaleString("en-US");
+    getSecondaryLabel: (x: DataNode, info: IcicleCellInfo) => string = (x: DataNode, info: IcicleCellInfo) => {
+        const count = x.count.toLocaleString("en-US");
+        return info.expandedGroup ? `${info.expandedGroup.count.toLocaleString("en-US")} of ${count}` : count;
+    };
 }

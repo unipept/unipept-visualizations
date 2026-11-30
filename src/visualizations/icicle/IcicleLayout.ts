@@ -22,6 +22,12 @@ export interface IcicleCell {
     node: DataNode;
 
     /**
+     * For the root cell of an expanded group, which stands for the parent of the group in the data: the group. Null
+     * for every other cell.
+     */
+    part: DataNode | null;
+
+    /**
      * The cell of the nearest ancestor that has a cell in the same view. The members of a unit have the bridge as their
      * parent cell, and the bridge has the parent of the unit.
      */
@@ -52,7 +58,7 @@ export interface IcicleView {
     root: DataNode;
 
     /**
-     * The key of the cell of the root, or "" when the root has no cell.
+     * The key of the cell of the root (for an expanded group, the cell of its parent), or "" when the root has no cell.
      */
     rootKey: string;
 
@@ -125,6 +131,9 @@ export interface IciclePlacement {
  * sorted, grouped and sized as one list, so that under every cell the order and the group are those of the cells that
  * are drawn. A group starts at the first level of the children of its parent and covers every level up to the last
  * level of the view.
+ *
+ * An expanded group shows its members below the cell of its parent in the data, at the level of that parent, which
+ * covers the whole extent. Units between the two are drawn as bridges, as in the view the group came from.
  */
 export default class IcicleLayout {
     private readonly groups: WeakMap<DataNode, IcicleGroup> = new WeakMap();
@@ -190,7 +199,8 @@ export default class IcicleLayout {
     /**
      * Places the cells below a root.
      *
-     * @param root The node that fills the view. This can be a group node made by an earlier call.
+     * @param root The node that fills the view. This can be a group node made by an earlier call: then the view shows
+     *  its members (see `expansionCells`).
      * @param minExtent Nothing is placed below a cell smaller than this fraction of the root.
      * @param minNodeExtent The minimum extent of a named child (see `divide`). 0 keeps every child to scale.
      */
@@ -206,7 +216,8 @@ export default class IcicleLayout {
             const isRoot = node === root;
             const group = this.groups.get(node);
             const unit = this.units.get(node);
-            const level = group && isRoot ? group.level - 1 : this.levelOfNode(node);
+            // An expanded group gets a cell of its own only when its parent has none.
+            const level = group && isRoot ? (parent ? null : group.level - 1) : this.levelOfNode(node);
             let cell: IcicleCell | null = null;
 
             if (level !== null) {
@@ -214,6 +225,7 @@ export default class IcicleLayout {
                     key: this.cellKeyOf(node),
                     kind: group ? "other" : unit ? "bridge" : "node",
                     node,
+                    part: null,
                     parent,
                     startLevel: level,
                     endLevel: level,
@@ -258,8 +270,55 @@ export default class IcicleLayout {
             }
         };
 
-        visit(root, 0, 1, null, 1);
+        const above = this.groups.has(root) ? this.expansionCells(root, cells, next) : null;
+        visit(root, 0, 1, above, 1);
         return { root, cells, next };
+    }
+
+    /**
+     * Adds the cells above the members of an expanded group: the cell of the parent of the group in the data, at its
+     * own level, followed by a bridge for every unit between that parent and the group. All cover the whole extent.
+     * Returns the cell the members go below, or null (and adds nothing) when that parent has no level: then the group
+     * is the root cell itself, one level before its members.
+     */
+    private expansionCells(
+        group: DataNode,
+        cells: IcicleCell[],
+        next: Map<IcicleCell, number | null>
+    ): IcicleCell | null {
+        const units: DataNode[] = [];
+        let parent = this.groups.get(group)!.parent;
+        while (this.groups.has(parent) || this.units.has(parent)) {
+            if (this.units.has(parent)) {
+                units.unshift(parent);
+            }
+            parent = this.groups.get(parent)?.parent ?? this.units.get(parent)!.parent;
+        }
+        if (this.levelOfNode(parent) === null) {
+            return null;
+        }
+
+        let above: IcicleCell | null = null;
+        for (const node of [parent, ...units]) {
+            const level = this.levelOfNode(node)!;
+            const cell: IcicleCell = {
+                key: this.cellKeyOf(node),
+                kind: node === parent ? "node" : "bridge",
+                node,
+                part: node === parent ? group : null,
+                parent: above,
+                startLevel: level,
+                endLevel: level,
+                from: 0,
+                to: 1,
+                scale: 1,
+                hiddenLevels: false
+            };
+            cells.push(cell);
+            next.set(cell, this.firstLevelBelow(node));
+            above = cell;
+        }
+        return above;
     }
 
     /**
@@ -272,7 +331,7 @@ export default class IcicleLayout {
             return { root, rootKey: "", cells: [], levels: [] };
         }
 
-        const rootCell = cells.find(c => c.node === root);
+        const rootCell = cells.find(c => c.node === root || c.part === root);
         const firstLevel = rootCell?.startLevel ?? cells.reduce((min, c) => Math.min(min, c.startLevel), Infinity);
         const maxLevel = this.options.maxLevels === undefined ? Infinity : firstLevel + this.options.maxLevels - 1;
         const lastAllowed = Math.min(levelLimit, maxLevel);

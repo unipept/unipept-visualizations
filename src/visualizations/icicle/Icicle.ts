@@ -589,16 +589,90 @@ export default class Icicle {
         if (!this.view) {
             return null;
         }
+        // Into or out of an expanded group: along the count axis, the cell of the group maps onto the root cell that
+        // stands for its parent, so that the members grow out of the group or shrink into it. Along the level axis,
+        // the part from the start of the parent to the column of the members maps onto itself.
+        const expansion = this.expansion(newView);
+        if (expansion) {
+            const [expanded, expandedRects, collapsedRects] = expansion.into
+                ? [newView, newRects, this.rects]
+                : [this.view, this.rects, newRects];
+            const member = expanded.cells.find(c => c.startLevel === expansion.level && c.key !== expanded.rootKey);
+            const inExpanded = this.levelSpan(expandedRects.get(expanded.rootKey),
+                member && expandedRects.get(member.key), expandedRects.get(expanded.rootKey));
+            const inCollapsed = this.levelSpan(collapsedRects.get(expanded.rootKey),
+                collapsedRects.get(expansion.key), collapsedRects.get(expansion.key));
+            const mapping = expansion.into
+                ? this.mappingBetween(inCollapsed, inExpanded, inCollapsed, inExpanded)
+                : this.mappingBetween(inExpanded, inCollapsed, inExpanded, inCollapsed);
+            if (mapping) {
+                return mapping;
+            }
+        }
         for (const key of [newView.rootKey, this.view.rootKey]) {
-            const before = this.rects.get(key);
-            const after = newRects.get(key);
-            if (before && after && after.width > 0 && after.height > 0) {
-                const sx = before.width / after.width;
-                const sy = before.height / after.height;
-                return { sx, tx: before.x - sx * after.x, sy, ty: before.y - sy * after.y };
+            const mapping = this.mappingBetween(this.rects.get(key), newRects.get(key), this.rects.get(key),
+                newRects.get(key));
+            if (mapping) {
+                return mapping;
             }
         }
         return null;
+    }
+
+    /**
+     * When a new view expands a group of the current view, or the current view is an expanded group of the new view:
+     * the key of the cell of that group and the direction. Null otherwise, and for a group that is its own root cell.
+     */
+    private expansion(newView: IcicleView): { key: string, level: number, into: boolean } | null {
+        if (!this.view) {
+            return null;
+        }
+        const into = this.layout.groupOf(newView.root);
+        if (into && newView.rootKey !== into.key && this.rects.has(into.key)) {
+            return { key: into.key, level: into.level, into: true };
+        }
+        const out = this.layout.groupOf(this.view.root);
+        if (out && this.view.rootKey !== out.key && newView.cells.some(c => c.key === out.key)) {
+            return { key: out.key, level: out.level, into: false };
+        }
+        return null;
+    }
+
+    /**
+     * The rectangle that runs along the level axis from the start of one rectangle to the start of another, and along
+     * the count axis as a third. Undefined when one is missing.
+     */
+    private levelSpan(from: Rect | undefined, to: Rect | undefined, count: Rect | undefined): Rect | undefined {
+        if (!from || !to || !count) {
+            return undefined;
+        }
+        return this.horizontal()
+            ? { x: from.x, width: to.x - from.x, y: count.y, height: count.height }
+            : { x: count.x, width: count.width, y: from.y, height: to.y - from.y };
+    }
+
+    /**
+     * The mapping that takes two rectangles of the new view onto two of the old view: one along the level axis and one
+     * along the count axis. Null when one is missing or empty.
+     */
+    private mappingBetween(
+        levelBefore: Rect | undefined,
+        levelAfter: Rect | undefined,
+        countBefore: Rect | undefined,
+        countAfter: Rect | undefined
+    ): ViewMapping | null {
+        if (!levelBefore || !levelAfter || !countBefore || !countAfter) {
+            return null;
+        }
+        const [xBefore, xAfter, yBefore, yAfter] = this.horizontal()
+            ? [levelBefore, levelAfter, countBefore, countAfter]
+            : [countBefore, countAfter, levelBefore, levelAfter];
+        if ([xBefore.width, xAfter.width, yBefore.height, yAfter.height].some(size => size <= 0)) {
+            return null;
+        }
+        const sx = xBefore.width / xAfter.width;
+        const sy = yBefore.height / yAfter.height;
+        return { sx, tx: xBefore.x - sx * xAfter.x, sy, ty: yBefore.y - sy * yAfter.y };
     }
 
     private static mapRect(rect: Rect, m: ViewMapping): Rect {
@@ -677,7 +751,8 @@ export default class Icicle {
             branch: record?.branch ?? -1,
             depth: record?.depth ?? 0,
             hiddenLevels: cell?.hiddenLevels ?? false,
-            notToScale: !!group && !!cell && cell.scale < 1 - 1e-9
+            notToScale: !!group && !!cell && cell.scale < 1 - 1e-9,
+            expandedGroup: cell?.part ?? null
         };
     }
 
@@ -720,6 +795,7 @@ export default class Icicle {
         const { view, all } = this.computeView(root);
         const { rects, columns } = this.computeRects(view);
         const mapping = animate ? this.viewMapping(view, rects) : null;
+        const fading = mapping ? this.expansion(view)?.key ?? null : null;
         const oldRects = this.rects;
         this.view = view;
         this.rects = rects;
@@ -727,7 +803,7 @@ export default class Icicle {
         const duration = animate ? s.animationDuration : 0;
         this.renderHeaders(view, columns, duration);
         this.setClip();
-        const cells = this.renderCells(view, rects, oldRects, mapping, duration);
+        const cells = this.renderCells(view, rects, oldRects, mapping, duration, fading);
         this.renderLabels(cells, rects, duration);
 
         if (triggerCallback) {
@@ -762,7 +838,8 @@ export default class Icicle {
         rects: Map<string, Rect>,
         oldRects: Map<string, Rect>,
         mapping: ViewMapping | null,
-        duration: number
+        duration: number,
+        fading: string | null
     ): d3.Selection<SVGGElement, IcicleCell, SVGGElement, unknown> {
         const s = this.settings;
         const ease = Transition.easeInEaseOutCubic;
@@ -794,7 +871,8 @@ export default class Icicle {
         const entering = cells.enter()
             .append("g")
             .attr("class", "cell")
-            .style("opacity", mapping || duration === 0 ? 1 : 0)
+            // The cell of a group that is expanded or collapsed fades, as its members take its place.
+            .style("opacity", (d: IcicleCell) => (mapping || duration === 0) && d.key !== fading ? 1 : 0)
             .on("click", (_e: MouseEvent, d: IcicleCell) => this.click(d))
             .on("keydown", (e: KeyboardEvent, d: IcicleCell) => this.keydown(e, d))
             .on("contextmenu", (e: MouseEvent) => {
@@ -863,7 +941,7 @@ export default class Icicle {
         const leaving = cells.exit<IcicleCell>().attr("class", "cell-exit").style("pointer-events", "none");
         leaving.selectAll("text, path").style("opacity", 0);
         const away = leaving.transition("zoom").duration(duration).ease(ease)
-            .style("opacity", mapping ? 1 : 0)
+            .style("opacity", (d: IcicleCell) => mapping && d.key !== fading ? 1 : 0)
             .remove();
         this.setRects(away.select("rect.main"), (d: IcicleCell) => this.shapeRect(d, gone));
         this.setRects(leaving.selectAll<SVGRectElement, IcicleCell>("rect.bridge")
@@ -881,9 +959,12 @@ export default class Icicle {
     }
 
     private ariaLabel(d: IcicleCell): string {
+        const s = this.settings;
         const info = this.infoFor(d.node, d);
+        const group = info.expandedGroup;
+        const part = group ? `, ${group.name}: ${group.children.length} nodes` : "";
         const more = d.hiddenLevels ? ", more levels below" : "";
-        return `${this.settings.getLabel(d.node, info)}, ${this.settings.getSecondaryLabel(d.node, info)}${more}`;
+        return `${s.getLabel(d.node, info)}, ${s.getSecondaryLabel(d.node, info)}${part}${more}`;
     }
 
     /**
@@ -1112,7 +1193,7 @@ export default class Icicle {
         if (!this.settings.enableRerootOnClick) {
             return;
         }
-        if (target.node === this.currentRoot) {
+        if (target.key === this.view?.rootKey) {
             this.zoomOut();
         } else if (target.kind !== "other" || this.settings.enableExpandOther) {
             this.render(target.node);
