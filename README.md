@@ -54,29 +54,21 @@ const data = {
 };
 ```
 
-`Icicle` draws each level of the tree as a column and each node as a cell as tall as its count. By default the level of a node is its depth; `getLevel` and `levelNames` turn the columns into, for example, taxonomic ranks. Children that take less than `groupMinShare` of their parent, or that come after `groupMaxChildren` siblings, are merged into one "other" cell, which opens into a view of its own when clicked. The children of a cell fill it: the part of a count that is in no child takes no room and is given in the tooltip (`enableSelfCells` draws it as a cell instead). Ranks a lineage skips are filled in the colour of the parent. A click (or Enter on a focused cell) zooms in; a click on the first column, Escape or `reset()` zooms back out:
+`Icicle` draws each level of the tree as a column and each node as a cell as tall as its count; `getLevel` and `levelNames` turn the columns into, for example, taxonomic ranks. Small children are merged into one "other" cell per parent, which opens when clicked. With `autoResize: "width"` it follows the width of its element, and `minLevelSize` shows only the levels that fit; `destroy()` stops following the element:
 
 ```js
 import { Icicle } from "unipept-visualizations";
 
 const ranks = ["superkingdom", "kingdom", "phylum", "class", "order", "family", "genus", "species"];
 
-new Icicle(document.getElementById("example"), data, {
-    width: 960,
+const icicle = new Icicle(document.getElementById("example"), data, {
     height: 400,
+    autoResize: "width",
     levelNames: ranks,
     getLevel: node => ranks.indexOf(node.data.extra.rank),
-    groupMinShare: 0.02,
-    rerootCallback: node => console.log("zoomed into", node.name),
+    minLevelSize: 120,
+    rerootCallback: (node, info) => console.log("zoomed into", node.name, info.kind),
 });
-```
-
-An icicle can follow the size of the element it renders in: with `autoResize: "width"` its width follows the element (which then needs a width of its own, such as a block element), with `"size"` its height does too. `minLevelSize` sets the least width of a column; when not every level fits, the icicle shows the first levels from the root and marks the cells that have more levels below, which come into view by zooming in. `destroy()` stops following the element and removes the icicle:
-
-```js
-const icicle = new Icicle(element, data, { autoResize: "width", height: 400, minLevelSize: 120 });
-// ...
-icicle.destroy();
 ```
 
 `Barplot` takes an array of bars, each with a label and its items:
