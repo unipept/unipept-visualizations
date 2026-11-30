@@ -48,8 +48,10 @@
                 autoResize: "width",
                 levelNames: ranks.map(rank => rank.toUpperCase()),
                 getLevel: d => ranks.indexOf(d.data.extra.rank),
+                cellGap: 3,
+                groupMinShare: 0.02,
                 groupMaxChildren: 6,
-                minNodeSize: 18,
+                minNodeSize: 22,
                 minLevelSize: 110,
                 enableLabelWidths: true
             }
