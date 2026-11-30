@@ -2,7 +2,7 @@ name: Deploy examples
 
 on:
   push:
-    branches: [main]
+    branches: [main, develop]
   workflow_dispatch:
 
 permissions:
@@ -16,29 +16,48 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
+      # Every run builds both branches, so that a deployment never drops the other one.
       - uses: actions/checkout@v7
+        with:
+          ref: main
+          path: main
+      - name: Look for develop
+        id: develop
+        run: echo "count=$(git -C main ls-remote --heads origin refs/heads/develop | wc -l | tr -d ' ')" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v7
+        if: steps.develop.outputs.count == '1'
+        with:
+          ref: develop
+          path: develop
       - name: Set up Node
         uses: actions/setup-node@v7
         with:
-          node-version-file: .nvmrc
+          node-version-file: main/.nvmrc
           cache: npm
-      - name: Install dependencies
-        run: npm ci
-      - name: Build
-        run: npm run build
-      - name: Assemble site
+          cache-dependency-path: "*/package-lock.json"
+      - name: Build and assemble site
         # The example pages import ../dist/unipept-visualizations.js, so dist/
         # has to stay a sibling of examples/. The gallery is lifted to the root
         # so that the site URL itself lands somewhere useful, and a <base> makes
         # every relative URL in that copy resolve against examples/ again. It
         # replaces rewriting the links themselves, which only covered the
         # patterns someone thought to list and silently 404'd on the rest.
+        # main is the root of the site and develop is at /develop/.
         run: |
-          mkdir -p _site
-          cp -r examples _site/examples
-          cp -r dist _site/dist
-          sed 's|<head>|<head><base href="examples/">|' examples/index.html > _site/index.html
-          grep -q '<base href="examples/">' _site/index.html
+          assemble() {
+            (cd "$1" && npm ci && npm run build) &&
+              mkdir -p "$2" &&
+              cp -r "$1/examples" "$2/examples" &&
+              cp -r "$1/dist" "$2/dist" &&
+              sed 's|<head>|<head><base href="examples/">|' "$1/examples/index.html" > "$2/index.html" &&
+              grep -q '<base href="examples/">' "$2/index.html"
+          }
+          assemble main _site
+          # A failure on develop does not stop the deployment of main.
+          if [ -d develop ] && ! assemble develop _site/develop; then
+            rm -rf _site/develop
+            echo "::warning::The build of develop failed. The site is deployed without /develop/."
+          fi
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v5
         with:
