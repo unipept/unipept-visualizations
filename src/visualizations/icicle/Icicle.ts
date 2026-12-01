@@ -38,6 +38,8 @@ type NodeRecord = { parent: DataNode | null, level: number | null, depth: number
 
 const ROOT_COLOR = "#d9d9de";
 const OTHER_COLOR = "#ececf0";
+const HEADER_COLOR = "#e9e9ef";
+const HEADER_TEXT_COLOR = "#2f2f3a";
 const ZIGZAG = "M0,0 l2.5,-3 l3,6 l3,-6 l3,6 l2.5,-3";
 const CHEVRON = "M-2,-4 L2,0 L-2,4";
 
@@ -224,6 +226,8 @@ export default class Icicle {
     private initCss() {
         const elementClass = this.settings.className;
 
+        // The stylesheet is in the head of the document and holds only rules for interaction. Paint is set on the
+        // elements, so that the SVG element alone renders the same picture.
         StyleUtilities.applyStyle(this.element, elementClass, `
             .${elementClass} svg {
                 display: block;
@@ -246,13 +250,6 @@ export default class Icicle {
             .${elementClass} .cell:focus-visible > .shape > rect.main {
                 stroke: #1a73e8;
                 stroke-width: 2px;
-            }
-            .${elementClass} .header rect {
-                fill: #e9e9ef;
-            }
-            .${elementClass} .header text {
-                fill: #2f2f3a;
-                font-weight: 600;
             }
         `);
     }
@@ -1048,8 +1045,10 @@ export default class Icicle {
     private ariaLabel(d: IcicleCell): string {
         const s = this.settings;
         const info = this.infoFor(d.node, d);
-        const group = info.expandedGroup ? `, ${info.expandedGroup.name}: ${info.grouped.length} nodes` : "";
-        const more = d.hiddenLevels ? ", more levels below" : "";
+        const group = info.expandedGroup
+            ? `, ${info.expandedGroup.name}: ${s.formatNodeCount(info.grouped.length)}`
+            : "";
+        const more = d.hiddenLevels ? `, more ${s.levelsName} below` : "";
         return `${s.getLabel(d.node, info)}, ${s.getSecondaryLabel(d.node, info)}${group}${more}`;
     }
 
@@ -1219,8 +1218,11 @@ export default class Icicle {
         headers.exit().remove();
 
         const entering = headers.enter().append("g").attr("class", "header").style("opacity", 0);
-        entering.append("rect");
-        entering.append("text").style("font-size", this.headerFontSize + "px");
+        entering.append("rect").style("fill", HEADER_COLOR);
+        entering.append("text")
+            .style("fill", HEADER_TEXT_COLOR)
+            .style("font-size", this.headerFontSize + "px")
+            .style("font-weight", 600);
 
         entering.merge(headers).each((level: number, i: number, groups: ArrayLike<SVGGElement>) => {
             const [start, end] = columns.get(level)!;
