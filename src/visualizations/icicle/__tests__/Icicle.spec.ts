@@ -159,7 +159,7 @@ describe("Icicle", () => {
             settings.cellGap = 2;
             settings.enableLabelWidths = true;
 
-            // 286 of 10000 is 14.3 pixels before the gap and 12.3 pixels drawn: too small for its label.
+            // 286 of 10000 is 14.3 pixels before the gap and 13.3 pixels drawn at the edge: too small for its label.
             const long = "Thermoanaerobacterales Family III. Incertae Sedis, with an even longer name";
             const { element } = await createIcicle(settings, node("root", [leaf("Big", 9714), leaf(long, 286)]));
 
@@ -249,6 +249,104 @@ describe("Icicle", () => {
             expect(num(root, "y")).toBeGreaterThanOrEqual(10);
             expect(num(root, "x")).toBeLessThan(2);
             expect(Number.isNaN(num(root, "height"))).toBe(false);
+        });
+
+        describe("edges", () => {
+            type Box = { x0: number, y0: number, x1: number, y1: number };
+            const boxOf = (r: Element): Box => ({
+                x0: num(r, "x"), y0: num(r, "y"), x1: num(r, "x") + num(r, "width"), y1: num(r, "y") + num(r, "height")
+            });
+            const drawnBoxes = (element: HTMLElement, selector: string) =>
+                Array.from(element.querySelectorAll(selector)).map(boxOf);
+            // The headers and cells together span exactly the given bounds.
+            const expectSpan = (element: HTMLElement, x0: number, y0: number, x1: number, y1: number) => {
+                const boxes = drawnBoxes(element, "g.header rect, g.cell rect");
+                expect(Math.min(...boxes.map(b => b.x0))).toBeCloseTo(x0, 2);
+                expect(Math.min(...boxes.map(b => b.y0))).toBeCloseTo(y0, 2);
+                expect(Math.max(...boxes.map(b => b.x1))).toBeCloseTo(x1, 2);
+                expect(Math.max(...boxes.map(b => b.y1))).toBeCloseTo(y1, 2);
+            };
+            const levels = { root: 0, A: 1, B: 1, a1: 2, a2: 2, b1: 2, b2: 2 };
+            const tree = node("root", [
+                node("A", [leaf("a1", 30), leaf("a2", 20)]),
+                node("B", [leaf("b1", 25), leaf("b2", 25)])
+            ]);
+
+            for (const orientation of ["horizontal", "vertical"] as const) {
+                for (const gap of [2, 4]) {
+                    it(`should reach the edges of the area with a gap of ${gap}, ${orientation}`, async() => {
+                        for (const headers of [true, false]) {
+                            const settings = headers ? rankSettings() : new IcicleSettings();
+                            settings.orientation = orientation;
+                            settings.cellGap = gap;
+                            const { element } = await createIcicle(settings);
+                            expectSpan(element, 0, 0, 800, 500);
+                        }
+                    });
+
+                    it(`should keep a gap of ${gap} between neighbours, ${orientation}`, async() => {
+                        const settings = new IcicleSettings();
+                        settings.orientation = orientation;
+                        settings.cellGap = gap;
+                        settings.levelNames = ["Zero", "One", "Two"];
+                        settings.getLevel = byName(levels);
+                        const { element } = await createIcicle(settings, tree);
+
+                        const boxes = drawnBoxes(element, "g.header rect, g.cell rect.main");
+                        expect(boxes.length).toEqual(10);
+                        const overlaps = (a0: number, a1: number, b0: number, b1: number) =>
+                            Math.min(a1, b1) > Math.max(a0, b0);
+                        // Every right and bottom side away from the edge of the area faces its nearest neighbour at
+                        // exactly the gap.
+                        for (const a of boxes) {
+                            if (a.x1 < 800 - 0.01) {
+                                const right = boxes.filter(b => overlaps(a.y0, a.y1, b.y0, b.y1) && b.x0 > a.x1 - 1e-6);
+                                expect(Math.min(...right.map(b => b.x0 - a.x1))).toBeCloseTo(gap, 2);
+                            }
+                            if (a.y1 < 500 - 0.01) {
+                                const below = boxes.filter(b => overlaps(a.x0, a.x1, b.x0, b.x1) && b.y0 > a.y1 - 1e-6);
+                                expect(Math.min(...below.map(b => b.y0 - a.y1))).toBeCloseTo(gap, 2);
+                            }
+                        }
+                    });
+                }
+            }
+
+            for (const orientation of ["horizontal", "vertical"] as const) {
+                it(`should reach the edges with cut-off levels, after a zoom and in an expanded group, ${orientation}`,
+                    async() => {
+                        const settings = new IcicleSettings();
+                        settings.levelNames = ["root", ...ranks];
+                        settings.orientation = orientation;
+                        settings.cellGap = 2;
+                        settings.minLevelSize = 120;
+                        settings.groupMaxChildren = 3;
+                        const { element } = await createIcicle(settings);
+                        const expectFlush = () => expectSpan(element, 0, 0, 800, 500);
+
+                        expect(element.querySelector("path.level-mark")).not.toBeNull();
+                        expectFlush();
+
+                        dispatch(cellNamed(element, "Bacteria"), "click");
+                        await settle();
+                        expectFlush();
+
+                        const other = element.querySelector<SVGGElement>("g.cell.other");
+                        expect(other).not.toBeNull();
+                        dispatch(other!, "click");
+                        await settle();
+                        expect(cellsOf(element).some(g => data(g).expandedGroup)).toBe(true);
+                        expectFlush();
+                    });
+            }
+
+            it("should keep the padding as space around the area", async() => {
+                const settings = rankSettings();
+                settings.cellGap = 2;
+                settings.padding = { top: 10, right: 20, bottom: 30, left: 40 };
+                const { element } = await createIcicle(settings);
+                expectSpan(element, 40, 10, 780, 470);
+            });
         });
 
         it("should give named children the minimum size in the vertical orientation, and mark the group", async() => {

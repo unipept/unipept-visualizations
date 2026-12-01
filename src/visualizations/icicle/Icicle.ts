@@ -470,6 +470,20 @@ export default class Icicle {
     }
 
     /**
+     * The room inside the padding. The outer cells and headers reach its edges.
+     */
+    private area(): Rect {
+        const p = this.settings.padding;
+        const { width, height } = this.settings;
+        return {
+            x: p.left,
+            y: p.top,
+            width: Math.max(0, width - p.left - p.right),
+            height: Math.max(0, height - p.top - p.bottom)
+        };
+    }
+
+    /**
      * The room the cells are drawn in, split into the level axis and the count axis.
      */
     private frame() {
@@ -508,17 +522,20 @@ export default class Icicle {
     /**
      * The relative size of each level: equal, or after the longest label in the column (see `enableLabelWidths`).
      */
-    private levelWeights(view: IcicleView, countLength: number): number[] {
+    private levelWeights(view: IcicleView): number[] {
         const s = this.settings;
         if (!s.enableLabelWidths || !this.horizontal()) {
             return view.levels.map(() => 1);
         }
+        const { countStart, countLength } = this.frame();
+        const area = this.axes(this.area());
 
         // Only labels that are drawn count, each as wide as it is drawn. A cell that covers more than one shown level
         // has the room of all of them for its label, so it does not size any single column.
         const widest: Map<number, number> = new Map(view.levels.map(level => [level, LABEL_WIDTH_MIN * s.fontSize]));
         for (const cell of view.cells) {
-            const height = this.insetLength((cell.to - cell.from) * countLength);
+            const height = this.insetSpan(countStart + cell.from * countLength, (cell.to - cell.from) * countLength,
+                area.countStart, area.countStart + area.countSize)[1];
             const spans = view.levels.filter(l => l >= cell.startLevel && l <= cell.endLevel).length;
             if (cell.kind === "unit" || spans > 1 || !this.showsLabel(height)) {
                 continue;
@@ -617,7 +634,7 @@ export default class Icicle {
      */
     private computeRects(view: IcicleView): { rects: Map<string, Rect>, columns: Map<number, [number, number]> } {
         const frame = this.frame();
-        const sizes = this.columnSizes(view.levels, this.levelWeights(view, frame.countLength), frame.levelLength);
+        const sizes = this.columnSizes(view.levels, this.levelWeights(view), frame.levelLength);
 
         const columns: Map<number, [number, number]> = new Map();
         let position = frame.levelStart;
@@ -746,7 +763,7 @@ export default class Icicle {
     }
 
     /**
-     * What a cell loses on each side along an axis of this length: half the gap, but at most a quarter of the length,
+     * What a cell loses on a side along an axis of this length: half the gap, but at most a quarter of the length,
      * so that a gap never hides a thin cell.
      */
     private halfGap(length: number): number {
@@ -754,22 +771,24 @@ export default class Icicle {
     }
 
     /**
-     * The length of a cell along one axis once the gap is taken off (see `inset`).
+     * The start and length of a cell along one axis, from `low` to `high`, once the gap is taken off: `halfGap` on
+     * each side, but nothing on a side at `low` or `high`.
      */
-    private insetLength(length: number): number {
-        return Math.max(0, length - 2 * this.halfGap(length));
+    private insetSpan(start: number, length: number, low: number, high: number): [number, number] {
+        const gap = this.halfGap(length);
+        const before = start <= low + LENGTH_EPSILON ? 0 : gap;
+        const after = start + length >= high - LENGTH_EPSILON ? 0 : gap;
+        return [start + before, Math.max(0, length - before - after)];
     }
 
     /**
-     * The drawn rectangle of a cell: the gap taken off each side (see `halfGap`).
+     * The drawn rectangle of a cell: the gap taken off each side that is not at the edge of the area (see `insetSpan`).
      */
     private inset(rect: Rect): Rect {
-        return {
-            x: rect.x + this.halfGap(rect.width),
-            y: rect.y + this.halfGap(rect.height),
-            width: this.insetLength(rect.width),
-            height: this.insetLength(rect.height)
-        };
+        const area = this.area();
+        const [x, width] = this.insetSpan(rect.x, rect.width, area.x, area.x + area.width);
+        const [y, height] = this.insetSpan(rect.y, rect.height, area.y, area.y + area.height);
+        return { x, y, width, height };
     }
 
     /**
@@ -1209,8 +1228,6 @@ export default class Icicle {
     private renderHeaders(view: IcicleView, columns: Map<number, [number, number]>, duration: number) {
         const s = this.settings;
         const frame = this.frame();
-        const half = s.cellGap / 2;
-        const thickness = Math.max(0, this.headerSize - s.cellGap);
         const data = view.levels.filter(level => !!s.levelNames[level]);
 
         const headers = this.headerGroup.selectAll<SVGGElement, number>("g.header")
@@ -1230,16 +1247,16 @@ export default class Icicle {
             const isNew = entering.nodes().includes(groups[i]);
 
             // The tab spans its column (or row) with the same gap as the cells.
-            const size = Math.max(0, end - start - s.cellGap);
-            const tab = this.orient(start + half, size, frame.headerStart + half, thickness);
-            const middle = frame.headerStart + half + (thickness + this.headerFontSize * 0.7) / 2;
+            const tab = this.inset(this.orient(start, end - start, frame.headerStart, this.headerSize));
+            const { levelStart, levelSize, countStart, countSize } = this.axes(tab);
+            const middle = countStart + (countSize + this.headerFontSize * 0.7) / 2;
             // Rotated a quarter turn in the vertical orientation, reading along its row from the bottom up.
             const transform = this.horizontal()
-                ? `translate(${start + half + s.labelPadding},${middle})`
-                : `translate(${middle},${end - half - s.labelPadding}) rotate(-90)`;
+                ? `translate(${levelStart + s.labelPadding},${middle})`
+                : `translate(${middle},${levelStart + levelSize - s.labelPadding}) rotate(-90)`;
 
             const label = g.select("text")
-                .text(this.fitText(s.levelNames[level], size - 2 * s.labelPadding, this.headerFontSize, 600));
+                .text(this.fitText(s.levelNames[level], levelSize - 2 * s.labelPadding, this.headerFontSize, 600));
             const background = g.select("rect").attr("rx", this.radiusOf(tab)).attr("ry", this.radiusOf(tab));
 
             if (isNew) {
