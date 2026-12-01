@@ -121,6 +121,24 @@ describe("Icicle", () => {
             expect(headersOf(element)).toContain("PHYLUM");
         });
 
+        it("should set the paint on the elements, so that the SVG renders the same without the stylesheet", async() => {
+            const { element } = await createIcicle(rankSettings());
+
+            const header = element.querySelector<SVGGElement>("g.header")!;
+            const background = header.querySelector<SVGRectElement>("rect")!;
+            const title = header.querySelector<SVGTextElement>("text")!;
+            expect(background.style.fill).not.toEqual("");
+            expect(title.style.fill).not.toEqual("");
+            expect(title.style.fontWeight).toEqual("600");
+            expect(title.style.fontSize).not.toEqual("");
+
+            const cell = cellsOf(element)[0];
+            expect(cell.querySelector<SVGRectElement>("rect.main")!.style.fill).not.toEqual("");
+            expect(cell.querySelector<SVGTextElement>("text.label")!.style.fill).not.toEqual("");
+            expect(element.querySelector("svg")!.style.fontFamily).not.toEqual("");
+            expect(element.querySelector("svg style")).toBeNull();
+        });
+
         it("should render the levels from top to bottom in the vertical orientation", async() => {
             const settings = rankSettings();
             settings.orientation = "vertical";
@@ -299,6 +317,23 @@ describe("Icicle", () => {
             icicle.reroot(2759);
             await settle();
             expect(shown[1]).toEqual([1, 2]);
+        });
+    });
+
+    describe("tooltip", () => {
+        it("should write the default tooltip in the font of the settings, read when the tooltip is shown", async() => {
+            const settings = new IcicleSettings();
+            settings.font = "Courier, monospace";
+            const { element } = await createIcicle(settings);
+
+            const cell = cellsOf(element)[0];
+            dispatch(cell, "mouseover");
+            expect(element.ownerDocument.querySelector(".tip")!.innerHTML).toContain("font-family: Courier, monospace;");
+            dispatch(cell, "mouseout");
+
+            settings.font = "Georgia, serif";
+            dispatch(cell, "mouseover");
+            expect(element.ownerDocument.querySelector(".tip")!.innerHTML).toContain("font-family: Georgia, serif;");
         });
     });
 
@@ -651,6 +686,46 @@ describe("Icicle", () => {
             expect(infos[0]).toMatchObject({ branch: 0, depth: 2 });
             expect(settings.getTooltipText(data(cellsOf(element).find(g => g.classList.contains("other"))!).node,
                 infos[0])).toEqual("6 nodes, 15 hits");
+        });
+
+        it("should write counts, node counts and levels with the formats in the settings", async() => {
+            const infos: IcicleCellInfo[] = [];
+            const settings = new IcicleSettings();
+            settings.getLevel = byName(levels);
+            settings.groupMaxChildren = 2;
+            settings.minCellSize = 0;
+            settings.formatCount = (count: number) => `${count} proteins`;
+            settings.formatNodeCount = (count: number) => `${count} taxa`;
+            settings.levelsName = "ranks";
+            settings.mouseIn = (_d: DataNode, _p, info: IcicleCellInfo) => infos.push(info);
+            const { element } = await createIcicle(settings, tree);
+
+            const other = cellsOf(element).find(g => g.classList.contains("other"))!;
+            dispatch(other, "mouseover");
+            expect(settings.getTooltipText(data(other).node, infos[0])).toEqual("6 taxa, 15 proteins");
+            expect(element.ownerDocument.querySelector(".tip")!.textContent).toContain("6 taxa, 15 proteins");
+            dispatch(other, "mouseout");
+
+            // The root cell of the expanded group; its second line stays the bare counts.
+            dispatch(other, "click");
+            await settle();
+            const root = cellNamed(element, "P");
+            dispatch(root, "mouseover");
+            expect(settings.getTooltipText(data(root).node, infos[infos.length - 1]))
+                .toEqual("other: 6 taxa, 15 proteins");
+            expect(secondaryOf(root)).toEqual("15 of 100");
+            expect(root.getAttribute("aria-label")).toEqual("P, 15 of 100, other: 6 taxa");
+            dispatch(root, "mouseout");
+
+            // A cell with levels below that are not shown.
+            settings.levels = 2;
+            const shallow = await createIcicle(settings, tree);
+            const p = cellNamed(shallow.element, "P");
+            dispatch(p, "mouseover");
+            expect(settings.getTooltipText(data(p).node, infos[infos.length - 1]))
+                .toEqual("100 proteins, more ranks below");
+            expect(secondaryOf(p)).toEqual("100");
+            expect(p.getAttribute("aria-label")).toEqual("P, 100, more ranks below");
         });
 
         it("should zoom out of a group inside a unit inside an expanded group to that group", async() => {

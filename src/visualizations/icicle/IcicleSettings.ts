@@ -254,7 +254,7 @@ export default class IcicleSettings extends Settings {
     mouseOut: (d: DataNode, info: IcicleCellInfo) => void = () => {};
 
     /**
-     * Returns the html to use as tooltip for the node under the mouse cursor.
+     * Returns the html to use as tooltip for the node under the mouse cursor, in the `font` of the settings.
      */
     getTooltip: (value: DataNode, info: IcicleCellInfo) => string = (value: DataNode, info: IcicleCellInfo) => {
         return `
@@ -267,7 +267,7 @@ export default class IcicleSettings extends Settings {
                 }
 
                 .unipept-tooltip div, .unipept-tooltip a {
-                    font-family: Roboto, 'Helvetica Neue', Helvetica, Arial, sans-serif;
+                    font-family: ${this.font};
                 }
 
                 .unipept-tooltip div {
@@ -298,15 +298,34 @@ export default class IcicleSettings extends Settings {
     getTooltipText: (x: DataNode, info: IcicleCellInfo) => string = (x: DataNode, info: IcicleCellInfo) => {
         const group = info.expandedGroup;
         if (group) {
-            return `${group.name}: ${info.grouped.length} nodes, ${group.count} hits`;
+            return `${group.name}: ${this.formatNodeCount(info.grouped.length)}, ${this.formatCount(group.count)}`;
         }
         if (info.kind === "other") {
-            return `${info.grouped.length} nodes, ${x.count} hits${info.notToScale ? ", not to scale" : ""}`;
+            const scale = info.notToScale ? ", not to scale" : "";
+            return `${this.formatNodeCount(info.grouped.length)}, ${this.formatCount(x.count)}${scale}`;
         }
         const inChildren = x.children.reduce((total: number, c: DataNode) => total + c.count, 0);
         const outside = x.children.length > 0 && x.count > inChildren ? `, ${x.count - inChildren} not in a child` : "";
-        return `${x.count} hits${outside}${info.hiddenLevels ? ", more levels below" : ""}`;
+        const more = info.hiddenLevels ? `, more ${this.levelsName} below` : "";
+        return `${this.formatCount(x.count)}${outside}${more}`;
     };
+
+    /**
+     * Returns a count with its unit, as the default tooltip text writes it.
+     */
+    formatCount: (count: number) => string = (count: number) => `${count} hits`;
+
+    /**
+     * Returns the number of nodes in a group with its unit, as the default tooltip text and the description of a cell
+     * for assistive technology write it.
+     */
+    formatNodeCount: (count: number) => string = (count: number) => `${count} nodes`;
+
+    /**
+     * Name of the levels in "more levels below", in the default tooltip text and the description of a cell for
+     * assistive technology.
+     */
+    levelsName: string = "levels";
 
     /**
      * Returns the first line of text of a cell.
