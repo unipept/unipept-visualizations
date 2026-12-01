@@ -1037,9 +1037,11 @@ export default class Icicle {
         cells.on("click", (_e: MouseEvent, d: IcicleCell) => this.click(d))
             .on("keydown", (e: KeyboardEvent, d: IcicleCell) => this.keydown(e, d))
             .on("contextmenu", (e: MouseEvent) => {
-                // The context menu is only replaced when the right click zooms out.
-                if (s.enableRerootOnClick && this.zoomOut()) {
+                // With zooming on, a right click zooms out where it can and never opens the context menu of the
+                // browser. With zooming off, the browser shows its menu.
+                if (s.enableRerootOnClick) {
                     e.preventDefault();
+                    this.zoomOut();
                 }
             })
             .on("mouseover", (e: MouseEvent, d: IcicleCell) => {

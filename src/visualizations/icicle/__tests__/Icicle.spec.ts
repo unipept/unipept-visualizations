@@ -661,7 +661,7 @@ describe("Icicle", () => {
             expect(roots[roots.length - 1][0]).toEqual("Mammalia");
         });
 
-        it("should only take the right click when it zooms out", async() => {
+        it("should take every right click, and zoom out where it can", async() => {
             const rightClick = (target: Element) => {
                 const event = new (target.ownerDocument.defaultView!).MouseEvent("contextmenu", {
                     bubbles: true,
@@ -671,14 +671,24 @@ describe("Icicle", () => {
                 return event.defaultPrevented;
             };
 
-            const { element, icicle } = await createIcicle(new IcicleSettings());
-            // At the root of the data there is nothing to zoom out to.
-            expect(rightClick(cellNamed(element, "Bacteria"))).toBe(false);
+            const roots: string[] = [];
+            const settings = new IcicleSettings();
+            settings.rerootCallback = (d: DataNode) => roots.push(d.name);
+            const { element, icicle } = await createIcicle(settings);
+
+            // At the root of the data there is nothing to zoom out to: the click is taken, and the view stays.
+            expect(rightClick(cellNamed(element, "Bacteria"))).toBe(true);
+            await settle();
+            expect(roots).toEqual(["root"]);
+            expect(hasCell(element, "Eukaryota")).toBe(true);
+
             icicle.reroot(2);
             await settle();
+            expect(hasCell(element, "Eukaryota")).toBe(false);
             expect(rightClick(cellNamed(element, "Bacteria"))).toBe(true);
             await settle();
             expect(hasCell(element, "Eukaryota")).toBe(true);
+            expect(roots[roots.length - 1]).toEqual("root");
         });
 
         it("should not expand a group when that is turned off", async() => {

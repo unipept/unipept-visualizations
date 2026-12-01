@@ -215,7 +215,8 @@ export default class IcicleSettings extends Settings {
 
     /**
      * Should a click (or Enter or Space) on a cell make it the root? A click on the root, a right click, Escape and
-     * Backspace zoom out.
+     * Backspace zoom out. A right click then never opens the context menu of the browser, also when there is nothing to
+     * zoom out to. Without zooming, the browser shows its context menu.
      */
     enableRerootOnClick: boolean = true;
 
