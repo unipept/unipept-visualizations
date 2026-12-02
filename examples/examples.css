@@ -267,6 +267,9 @@ code.install::before { color: var(--text-dim); content: "$ "; }
    drawing, and auto margins then centre it; when the drawing is the wider of
    the two the margins collapse to zero and the stage scrolls instead. */
 .stage > div { margin-inline: auto; width: fit-content; }
+/* A visualization that follows the width of its element (such as an icicle with autoResize) needs the element to
+   take the width of the stage rather than the width of the drawing. */
+.stage > .fills-stage { width: auto; }
 /* Several examples stack more than one visualization on a single stage. */
 .stage > * + * { border-top: 1px solid #eeeef2; margin-top: 1.25rem; padding-top: 1.25rem; }
 
