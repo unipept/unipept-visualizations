@@ -2,6 +2,7 @@ import { HierarchyNode } from "d3";
 import Settings, { VisualizationPadding } from "./../../Settings";
 import DataNode from "./../../DataNode";
 import ColorPalette from "./../../color/ColorPalette";
+import { IcicleSkippedLevels } from "./IcicleLayout";
 
 export type IcicleOrientation = "horizontal" | "vertical";
 
@@ -103,11 +104,10 @@ export default class IcicleSettings extends Settings {
     /**
      * Returns the level (column or row) of a node; by default its depth. The value is rounded. A node with a negative
      * level or NaN gets no cell and its children take its place; a level that is not above the level of the nearest
-     * ancestor with a level becomes that level + 1. A node whose children all skip levels covers the skipped levels.
-     * Children that start later than their siblings form one unit, drawn in the color of the parent and joined to it
-     * (except below a root without a level, which has no cell to join); the unit is sorted and grouped as one child,
-     * with the total of its members, and its members are sorted and grouped inside it. It gets the d3 hierarchy node
-     * (with `depth` and `parent`), so that the same function works for the `getLevel` of the Treemap.
+     * ancestor with a level becomes that level + 1. Children that start later than their siblings form one unit: the
+     * unit is sorted and grouped as one child, with the total of its members, and its members are sorted and grouped
+     * inside it. `skippedLevels` sets what the skipped levels show. It gets the d3 hierarchy node (with `depth` and
+     * `parent`), so that the same function works for the `getLevel` of the Treemap.
      */
     getLevel: (x: HierarchyNode<DataNode>) => number = (x: HierarchyNode<DataNode>) => x.depth;
 
@@ -120,6 +120,14 @@ export default class IcicleSettings extends Settings {
      * Should levels at which no shown cell starts be left out?
      */
     hideEmptyLevels: boolean = true;
+
+    /**
+     * What the levels that a node skips show (see `getLevel`). "empty": nothing; the background shows, and takes no
+     * pointer events, and a cell ends at its own level. "bridge": the unit of the children that start later is drawn in
+     * the color of the parent and joined to it (except below a root without a level, which has no cell to join), and a
+     * node whose children all skip levels covers the skipped levels.
+     */
+    skippedLevels: IcicleSkippedLevels = "empty";
 
     /**
      * Should each column get room in proportion to the longest label in it, instead of an equal share? Horizontal

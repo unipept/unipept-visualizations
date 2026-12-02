@@ -2,9 +2,16 @@ import DataNode from "./../../DataNode";
 
 /**
  * What a cell stands for: a node of the data, a group of small children of one parent ("other"), or a unit of the
- * children of one parent that skip a level ("unit", drawn as a bridge in the color of the parent).
+ * children of one parent that skip a level ("unit": a gap, or a bridge in the color of the parent; see
+ * `IcicleSkippedLevels`).
  */
 export type IcicleCellKind = "node" | "other" | "unit";
+
+/**
+ * What the levels show that a node skips: "empty" leaves them empty, and a cell ends at its own level; "bridge" draws
+ * a unit as a bridge in the color of its parent, and a node whose children all skip levels covers those levels.
+ */
+export type IcicleSkippedLevels = "empty" | "bridge";
 
 /**
  * A rectangle of the icicle, in coordinates that do not depend on the size or the orientation of the drawing.
@@ -108,6 +115,7 @@ export interface IcicleLayoutOptions {
     otherLabel: string;
     maxLevels: number | undefined;
     hideEmptyLevels: boolean;
+    skippedLevels: IcicleSkippedLevels;
 }
 
 /**
@@ -138,6 +146,11 @@ const EPSILON = 1e-12;
  * sorted, grouped and sized as one list, so that under every cell the order and the group are those of the cells that
  * are drawn. A group starts at the first level of the children of its parent and covers every level up to the last
  * level of the view.
+ *
+ * Children that start after the first level of their siblings form a unit, which is sorted and grouped as one child.
+ * The unit has a cell from that first level up to its members, in both modes of `skippedLevels`: with "bridge" it is
+ * drawn, and a node covers the levels up to its first descendant; with "empty" it is a gap, and a node ends at its own
+ * level. The levels of the view are the same in both modes.
  *
  * An expanded group shows its members below the cell of its parent in the data, at the level of that parent, which
  * covers the whole extent. Units between the two are drawn, as in the view the group came from.
@@ -330,9 +343,9 @@ export default class IcicleLayout {
 
     /**
      * Limits a placement to the levels up to `levelLimit` (and `maxLevels` from the root), and ends every cell at the
-     * level before its first descendant or at the last level. The levels always reach the members of the units of the
-     * root cell (within `maxLevels`), so that those members can be reached. A node whose unit is cut off has hidden
-     * levels.
+     * level before its first descendant or at the last level; with `skippedLevels` "empty", a node ends at its own
+     * level. The levels always reach the members of the units of the root cell (within `maxLevels`), so that those
+     * members can be reached. A node whose unit is cut off has hidden levels.
      */
     public view(placement: IciclePlacement, levelLimit: number = Infinity): IcicleView {
         const { root, cells, next } = placement;
@@ -385,6 +398,8 @@ export default class IcicleLayout {
         for (const cell of visible) {
             if (cell.kind === "other") {
                 cell.endLevel = lastLevel;
+            } else if (cell.kind === "node" && this.options.skippedLevels === "empty") {
+                cell.endLevel = cell.startLevel;
             }
         }
 

@@ -132,7 +132,8 @@ export default class Icicle {
             groupMaxChildren: this.settings.groupMaxChildren,
             otherLabel: this.settings.otherLabel,
             maxLevels: this.settings.levels,
-            hideEmptyLevels: this.settings.hideEmptyLevels
+            hideEmptyLevels: this.settings.hideEmptyLevels,
+            skippedLevels: this.settings.skippedLevels
         });
 
         this.currentRoot = this.root;
@@ -146,7 +147,16 @@ export default class Icicle {
             .style("font-family", this.settings.font)
             // A drawing that follows its element must not keep that element (a flex or grid item, for example) from
             // getting narrower than the drawing.
-            .style("max-width", this.settings.autoResize === "off" ? "none" : "100%");
+            .style("max-width", this.settings.autoResize === "off" ? "none" : "100%")
+            .on("contextmenu", (e: MouseEvent) => {
+                // With zooming on, a right click anywhere in the drawing, on a cell or on an empty level, zooms out
+                // where it can and never opens the context menu of the browser. With zooming off, the browser shows
+                // its menu.
+                if (this.settings.enableRerootOnClick) {
+                    e.preventDefault();
+                    this.zoomOut();
+                }
+            });
         this.setSvgSize();
 
         // Cells that move out of view during a zoom are cut off at the border of the room for the cells, so that they
@@ -932,8 +942,9 @@ export default class Icicle {
     }
 
     /**
-     * Draws the cells of a view. A unit is drawn as a bridge in the group of the cell it belongs to, so that the two
-     * are one shape for hovering, dimming and clicking. A cell that enters starts where it was in the previous view
+     * Draws the cells of a view. With `skippedLevels` "bridge", a unit is drawn as a bridge in the group of the cell it
+     * belongs to, so that the two are one shape for hovering, dimming and clicking; with "empty", nothing is drawn for
+     * a unit. A cell that enters starts where it was in the previous view
      * (`places.mapping`), and a cell that leaves moves to where it would be in the new view; without such a place,
      * they fade.
      */
@@ -948,7 +959,8 @@ export default class Icicle {
         const rectsAt = Icicle.cellRects(places.rects, places.old, mapping);
 
         const bridges: Map<string, IcicleCell[]> = new Map();
-        for (const cell of view.cells.filter(c => c.kind === "unit")) {
+        const units = s.skippedLevels === "bridge" ? view.cells.filter(c => c.kind === "unit") : [];
+        for (const cell of units) {
             const owner = this.owner(cell);
             if (owner) {
                 bridges.set(owner.key, (bridges.get(owner.key) ?? []).concat(cell));
@@ -1036,14 +1048,6 @@ export default class Icicle {
         const event = (d: IcicleCell) => ({ node: d.node, info: this.infoFor(d.node, d) });
         cells.on("click", (_e: MouseEvent, d: IcicleCell) => this.click(d))
             .on("keydown", (e: KeyboardEvent, d: IcicleCell) => this.keydown(e, d))
-            .on("contextmenu", (e: MouseEvent) => {
-                // With zooming on, a right click zooms out where it can and never opens the context menu of the
-                // browser. With zooming off, the browser shows its menu.
-                if (s.enableRerootOnClick) {
-                    e.preventDefault();
-                    this.zoomOut();
-                }
-            })
             .on("mouseover", (e: MouseEvent, d: IcicleCell) => {
                 const { node, info } = event(d);
                 this.setHoverPath(d);

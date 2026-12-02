@@ -110,15 +110,53 @@ describe("Icicle", () => {
             const { jsDom, element } = await createIcicle(rankSettings());
             expect(await makeScreenshot(jsDom)).toMatchImageSnapshot(TestConsts.resolveImageSnapshotFolder(__filename));
 
+            // Bacteria has no kingdom below it: its cell ends at its own column, and the kingdom column, which
+            // Metazoa starts in, is empty beside it.
+            const rect = (name: string) => cellNamed(element, name).querySelector("rect.main")!;
+            const right = (r: Element) => num(r, "x") + num(r, "width");
+            expect(right(rect("Bacteria"))).toBeLessThan(num(rect("Metazoa"), "x"));
+            expect(right(rect("Eukaryota"))).toBeLessThan(num(rect("Metazoa"), "x"));
+            // The root has no rank in the list, so it gets no cell.
+            expect(hasCell(element, "root")).toBe(false);
+            expect(element.querySelector("rect.bridge")).toBeNull();
+            expect(headersOf(element)).toContain("PHYLUM");
+        });
+
+        it("should render the skipped levels as bridges in the color of the parent", async() => {
+            const settings = rankSettings();
+            settings.skippedLevels = "bridge";
+            const { jsDom, element } = await createIcicle(settings);
+            expect(await makeScreenshot(jsDom)).toMatchImageSnapshot(TestConsts.resolveImageSnapshotFolder(__filename));
+
             // Bacteria has no kingdom below it, so its cell covers the kingdom column, which Metazoa starts in.
             const rect = (name: string) => cellNamed(element, name).querySelector("rect.main")!;
             const right = (r: Element) => num(r, "x") + num(r, "width");
             expect(right(rect("Bacteria"))).toBeGreaterThan(right(rect("Metazoa")) - 2);
-            expect(right(rect("Eukaryota"))).toBeLessThan(num(rect("Metazoa"), "x"));
-            // The root has no rank in the list, so it gets no cell.
-            expect(hasCell(element, "root")).toBe(false);
             expect(element.querySelector("g.cell rect.bridge")).not.toBeNull();
-            expect(headersOf(element)).toContain("PHYLUM");
+        });
+
+        it("should draw nothing in the skipped levels, so that they take no pointer events", async() => {
+            const settings = rankSettings();
+            settings.cellGap = 2;
+            const { element } = await createIcicle(settings);
+
+            expect(element.querySelector("rect.bridge")).toBeNull();
+            expect(element.querySelectorAll("g.cell > g.shape > rect").length).toEqual(cellsOf(element).length);
+
+            // The species of Lachnospiraceae without a genus skip the genus column: no rect is drawn in that column
+            // along their extent, so the background shows there and gets no hover, tooltip or click.
+            const family = data(cellNamed(element, "Lachnospiraceae"));
+            const below = cellsOf(element)
+                .filter(g => data(g).parent?.kind === "unit" && data(g).parent.parent === family);
+            expect(below.length).toBeGreaterThan(0);
+            const genus = cellsOf(element).find(g => data(g).parent === family && data(g).kind === "node")!;
+            const x = num(genus.querySelector("rect.main")!, "x") + 1;
+            const member = below[0].querySelector("rect.main")!;
+            const y = num(member, "y") + num(member, "height") / 2;
+            const hit = Array.from(element.querySelectorAll("svg rect")).filter(r => r.closest("g.cell")
+                && num(r, "x") <= x && x <= num(r, "x") + num(r, "width")
+                && num(r, "y") <= y && y <= num(r, "y") + num(r, "height"));
+            expect(hit).toEqual([]);
         });
 
         it("should set the paint on the elements, so that the SVG renders the same without the stylesheet", async() => {
@@ -172,6 +210,7 @@ describe("Icicle", () => {
         for (const orientation of ["horizontal", "vertical"] as const) {
             it(`should draw a unit as one rounded bridge inside the group of its parent, ${orientation}`, async() => {
                 const settings = rankSettings();
+                settings.skippedLevels = "bridge";
                 settings.orientation = orientation;
                 settings.cellGap = 3;
                 settings.cornerRadius = 4;
@@ -206,6 +245,7 @@ describe("Icicle", () => {
         it("should treat the bridge and its parent as one shape for hover, tooltip and click", async() => {
             const events: string[] = [];
             const settings = rankSettings();
+            settings.skippedLevels = "bridge";
             settings.mouseIn = (d: DataNode) => events.push(`in ${d.name}`);
             settings.clickCallback = (d: DataNode) => events.push(`click ${d.name}`);
             const { element } = await createIcicle(settings);
@@ -586,8 +626,38 @@ describe("Icicle", () => {
             expect(hasCell(element, "Clostridia")).toBe(true);
         });
 
+        it("should zoom to a member of a unit, and out to its parent in the data, also with a right click on a gap",
+            async() => {
+                const settings = rankSettings();
+                const roots: string[] = [];
+                settings.rerootCallback = (d: DataNode) => roots.push(d.name);
+                const { element, icicle } = await createIcicle(settings);
+
+                const family = data(cellNamed(element, "Lachnospiraceae")).node as DataNode;
+                icicle.reroot(family.id);
+                await settle();
+                const member = cellsOf(element).find(g => data(g).parent?.kind === "unit")!;
+                const name = data(member).node.name;
+                dispatch(member, "click");
+                await settle();
+                expect(roots[roots.length - 1]).toEqual(name);
+
+                // The member is the root cell of the view; a right click outside every cell zooms out to the family.
+                const svg = element.querySelector("svg")!;
+                const event = new (svg.ownerDocument.defaultView!).MouseEvent("contextmenu", {
+                    bubbles: true,
+                    cancelable: true
+                });
+                svg.dispatchEvent(event);
+                await settle();
+                expect(event.defaultPrevented).toBe(true);
+                expect(roots[roots.length - 1]).toEqual("Lachnospiraceae");
+                expect(element.querySelector("rect.bridge")).toBeNull();
+            });
+
         it("should expand a group inside a unit below the cell of the parent, and zoom out with Escape", async() => {
             const settings = rankSettings();
+            settings.skippedLevels = "bridge";
             settings.groupMaxChildren = 2;
             const roots: string[] = [];
             settings.rerootCallback = (d: DataNode) => roots.push(d.name);

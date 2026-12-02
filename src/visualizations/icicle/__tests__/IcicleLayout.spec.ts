@@ -27,6 +27,7 @@ function layoutFor(
         otherLabel: "other",
         maxLevels: undefined,
         hideEmptyLevels: true,
+        skippedLevels: "bridge",
         ...options
     });
     return { root, layout };
@@ -79,6 +80,7 @@ const childrenOf = (view: IcicleView, parent: IcicleCell | null) =>
     view.cells.filter(c => c.parent === parent).sort((a, b) => a.from - b.from);
 const childrenOfRoot = (view: IcicleView) => view.cells.filter(c => c.startLevel === 1);
 const groupOf = (view: IcicleView) => view.cells.find(c => c.kind === "other");
+const rootOf = (view: IcicleView) => view.root;
 
 /**
  * What every view keeps: the children of every cell (and of the view, when its root has no cell) fill it without gaps
@@ -818,6 +820,97 @@ describe("IcicleLayout", () => {
             expect(p.levels).toEqual([1, 2, 3]);
             expect(cellNamed(p.cells, "y").startLevel).toEqual(3);
             expect(cellNamed(p.cells, "P").hiddenLevels).toBe(false);
+        });
+    });
+
+    describe("with empty skipped levels", () => {
+        const empty = { skippedLevels: "empty" as const };
+        // The same cells, levels and parents as with bridges; only where the nodes end differs.
+        const expectSameAsBridge = (data: DataNodeLike, levels: Record<string, number>, hideEmptyLevels: boolean) => {
+            const bridge = layoutFor(data, levels, { hideEmptyLevels });
+            const gaps = layoutFor(data, levels, { hideEmptyLevels, ...empty });
+            const a = bridge.layout.compute(bridge.root);
+            const b = gaps.layout.compute(gaps.root);
+            expect(b.levels).toEqual(a.levels);
+            expect(b.cells.map(c => [namesOf([c])[0], c.kind, c.startLevel, c.from, c.to, c.parent?.key]))
+                .toEqual(a.cells.map(c => [namesOf([c])[0], c.kind, c.startLevel, c.from, c.to, c.parent?.key]));
+            return b;
+        };
+
+        it("should end a node at its own level when some of its children skip levels, and keep the unit", () => {
+            const data: DataNodeLike = {
+                name: "root", count: 10, selfCount: 0, children: [
+                    { name: "x", count: 6, selfCount: 6 },
+                    { name: "y", count: 4, selfCount: 0, children: [{ name: "y1", count: 4, selfCount: 4 }] }
+                ]
+            };
+            const view = expectSameAsBridge(data, { root: 0, x: 1, y: 3, y1: 5 }, false);
+
+            expect(view.levels).toEqual([0, 1, 2, 3, 4, 5]);
+            expect(cellNamed(view.cells, "root").endLevel).toEqual(0);
+            const y = cellNamed(view.cells, "y");
+            expect(y).toMatchObject({ startLevel: 3, endLevel: 3 });
+            // The unit still holds the place of y in levels 1 and 2, where nothing is drawn.
+            expect(y.parent).toMatchObject({ kind: "unit", startLevel: 1, endLevel: 2 });
+            expect(y.parent!.from).toBeCloseTo(0.6);
+        });
+
+        it("should not let a node whose children all skip levels cover those levels", () => {
+            const view = expectSameAsBridge(tree, { root: 0, a: 2, b: 2, b1: 5, b2: 5 }, true);
+
+            expect(view.levels).toEqual([0, 2, 5]);
+            expect(cellNamed(view.cells, "root").endLevel).toEqual(0);
+            expect(cellNamed(view.cells, "b").endLevel).toEqual(2);
+            expect(view.cells.some(c => c.kind === "unit")).toBe(false);
+        });
+
+        it("should keep a unit within the unit for children that skip two levels", () => {
+            const data: DataNodeLike = {
+                name: "root", count: 10, selfCount: 0, children: [
+                    { name: "a", count: 5, selfCount: 5 },
+                    { name: "b", count: 3, selfCount: 3 },
+                    { name: "c", count: 2, selfCount: 2 }
+                ]
+            };
+            const view = expectSameAsBridge(data, { root: 0, a: 1, b: 2, c: 3 }, false);
+
+            const outer = view.cells.find(c => c.kind === "unit" && c.parent?.node === rootOf(view))!;
+            const inner = view.cells.find(c => c.kind === "unit" && c.parent === outer)!;
+            expect(cellNamed(view.cells, "c")).toMatchObject({ startLevel: 3, endLevel: 3, parent: inner });
+            expect(view.cells.filter(c => c.kind === "node").every(c => c.endLevel === c.startLevel)).toBe(true);
+        });
+
+        it("should leave the levels directly below the root empty when all its children skip them", () => {
+            const { data, levels } = numbered([5, 3]);
+            const view = expectSameAsBridge(data, { ...levels, c0: 2, c1: 2 }, false);
+
+            expect(view.levels).toEqual([0, 1, 2]);
+            expect(cellNamed(view.cells, "root").endLevel).toEqual(0);
+            expect(childrenOfRoot(view)).toEqual([]);
+
+            const bridge = layoutFor(data, { ...levels, c0: 2, c1: 2 }, { hideEmptyLevels: false });
+            expect(cellNamed(bridge.layout.compute(bridge.root).cells, "root").endLevel).toEqual(1);
+        });
+
+        it("should keep the hidden levels and reach the members of the units of the root", () => {
+            const data: DataNodeLike = {
+                name: "root", count: 10, selfCount: 0, children: [{
+                    name: "P", count: 10, selfCount: 0, children: [
+                        { name: "x", count: 6, selfCount: 6 },
+                        { name: "y", count: 4, selfCount: 0, children: [{ name: "y1", count: 4, selfCount: 4 }] }
+                    ]
+                }]
+            };
+            const { root, layout } = layoutFor(data, { root: 0, P: 1, x: 2, y: 3, y1: 5 },
+                { hideEmptyLevels: false, ...empty });
+
+            const cut = layout.compute(root, 0, 0, 2);
+            expect(cut.levels).toEqual([0, 1, 2]);
+            expect(cellNamed(cut.cells, "P")).toMatchObject({ endLevel: 1, hiddenLevels: true });
+
+            const p = layout.compute(root.children[0], 0, 0, 2);
+            expect(p.levels).toEqual([1, 2, 3]);
+            expect(cellNamed(p.cells, "y")).toMatchObject({ startLevel: 3, endLevel: 3, hiddenLevels: true });
         });
     });
 

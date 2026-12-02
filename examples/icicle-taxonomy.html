@@ -28,8 +28,9 @@
     proportion to their hits, so a cell shows its share among its siblings; hits that are in no child take no room and
     are given in the tooltip.
     <code>getLevel</code> places a node in the column of its rank; nodes with another rank get no cell. Children
-    that skip a rank, such as species without a genus, form one unit: it is drawn in the colour of the parent and
-    reaches into the skipped column, and it is sorted among its siblings by the hits of all its members. At most six
+    that skip a rank, such as species without a genus, form one unit, which is sorted among its siblings by the hits
+    of all its members. By default the skipped column stays empty beside them (<code>skippedLevels: "empty"</code>);
+    the button draws it as a bridge in the colour of the parent instead (<code>"bridge"</code>). At most six
     children per parent keep a cell of their own and the rest share one <code>other</code> cell, which opens on a
     click; <code>minNodeSize</code> keeps every named cell tall enough for its name. The icicle follows the width of
     the page (<code>autoResize</code>) and shows as many ranks as fit at <code>minLevelSize</code>: on a narrow
@@ -38,13 +39,18 @@
 
   <figure class="stage"><div id="d3Icicle" class="fills-stage"></div></figure>
 
+  <div class="controls">
+    <button id="skipped" type="button">Bridge the skipped ranks</button>
+  </div>
+
 <script type="module" data-source>
     import { Icicle } from "../dist/unipept-visualizations.js";
 
     const ranks = ["superkingdom", "kingdom", "phylum", "class", "order", "family", "genus", "species"];
 
     d3.json("data/taxonomy.json").then(data => {
-        new Icicle(
+        let skippedLevels = "empty";
+        const draw = () => new Icicle(
             document.getElementById("d3Icicle"),
             data,
             {
@@ -52,6 +58,7 @@
                 autoResize: "width",
                 levelNames: ranks.map(rank => rank.toUpperCase()),
                 getLevel: d => ranks.indexOf(d.data.extra.rank),
+                skippedLevels,
                 cellGap: 2,
                 groupMaxChildren: 6,
                 minNodeSize: 22,
@@ -59,6 +66,14 @@
                 enableLabelWidths: true
             }
         );
+        draw();
+
+        const button = document.getElementById("skipped");
+        button.addEventListener("click", () => {
+            skippedLevels = skippedLevels === "empty" ? "bridge" : "empty";
+            button.textContent = skippedLevels === "empty" ? "Bridge the skipped ranks" : "Leave the skipped ranks empty";
+            draw();
+        });
     });
 </script>
 
